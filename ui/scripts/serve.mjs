@@ -18,7 +18,16 @@ const MIME = { '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=u
 
 async function proxy(req, res) {
   try {
-    const upstream = await fetch(`${cli}${req.url}`, { signal: AbortSignal.timeout(3000) });
+    // Forward method + body so POST /api/publish and /api/social/* reach the CLI.
+    const hasBody = !['GET', 'HEAD'].includes(req.method);
+    const chunks = [];
+    if (hasBody) for await (const chunk of req) chunks.push(chunk);
+    const upstream = await fetch(`${cli}${req.url}`, {
+      method: req.method,
+      headers: hasBody ? { 'content-type': req.headers['content-type'] || 'application/json' } : undefined,
+      body: hasBody ? Buffer.concat(chunks) : undefined,
+      signal: AbortSignal.timeout(5000),
+    });
     const body = Buffer.from(await upstream.arrayBuffer());
     res.writeHead(upstream.status, {
       'content-type': upstream.headers.get('content-type') || 'application/octet-stream',
@@ -34,7 +43,8 @@ async function proxy(req, res) {
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
-  if (url.pathname === '/registry.json' || url.pathname.startsWith('/blobs/')) return proxy(req, res);
+  if (url.pathname === '/registry.json' || url.pathname.startsWith('/blobs/')
+      || url.pathname.startsWith('/api/')) return proxy(req, res);
   let path = decodeURIComponent(url.pathname);
   if (path === '/') path = '/index.html';
   const file = normalize(join(root, path));

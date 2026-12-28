@@ -95,3 +95,52 @@ fdev -p 7509 publish --code target/wasm32-unknown-unknown/release/freeharbour_co
 8. Domain/handle checks + GitHub repo creation are Christian's steps.
 9. Launch posts are drafts only. Nothing public. No token sale, ever,
    without counsel (see docs/TOKEN.md).
+
+## v0.2 — Dec 28, 2026 evening (gaps closed)
+
+Built in parallel (transport / delegate+social / UI / scripts), integrated
+and verified by coordinator. Christian approved building/testing in this
+workspace explicitly. Repo: https://github.com/CaptainBlackwave/Freeharbour
+
+### Proven
+- **58 Rust tests + 16 UI tests pass** (`cargo test --workspace` exit 0; `npm test` 16/16).
+- **iroh-blobs transport** (iroh 1.7.0, iroh-blobs 0.105.0): two-endpoint
+  transfer of 700KB file + directory collection from ticket string alone,
+  byte-identical, tampered ticket refused. CLI: `seed`, `fetch`, pull via
+  iroh locators. TCP fallback same ticket shape (`--no-default-features`).
+  Note: sandbox UDP is EPERM; test passed via n0 relay + proxy_from_env.
+- **BitTorrent export**: .torrent + magnet generation, piece verify,
+  corruption detection. CLI `torrent` proven on examples/tiny-model
+  (infohash 303136c9...). librqbit deliberately not taken (heavy, secondary).
+- **Delegate crate**: keyring, sign/verify (common scheme), Argon2id +
+  XChaCha20-Poly1305 encrypted export/import (no plaintext export),
+  JSON request protocol, `#[delegate]` wrapper behind feature, WASM builds.
+  SECURITY TODO: wrapper must gate sign/export behind user confirmation /
+  origin allowlist before production.
+- **Social contract** (discussions+likes, multi-author signed, LWW likes):
+  6 tests, release WASM 430,028 B. UI discussions/likes + CLI
+  `/api/social/<repo>` + `POST /api/publish` endpoints smoke-tested live.
+- **UI**: publish flow, dataset preview (CSV/JSONL, escaped), Spaces
+  client-side inference template (in-page Naive Bayes, no CDN).
+- **HF import proven live**: all-MiniLM-L6-v2 metadata HTTP 200, real CLI
+  import 30 files; CLI now hashes small non-LFS files at import so listings
+  are contract-publishable. Earlier "unreachable" was a transient timeout.
+- **Example model generation script** byte-identical (`scripts/gen-tiny-model.py --check`, in CI).
+- **CI workflow** (.github/workflows/ci.yml): cargo test, contract WASM
+  builds, UI tests, tiny-model check. Publishes nothing.
+
+### Live Freenet publish — attempted, blocked on this VM
+`freenet network` fails: "no configured gateway address could be resolved /
+io error: Operation not permitted (os error 1)" — VM egress blocks gateway
+resolution/UDP. One-command runbook+script ready for Christian's SSD boxes:
+`scripts/publish-live.sh --yes` (dry-run tested; 7509 loopback-only,
+readback-verified, gateway mode opt-in). See docs/LIVE-PUBLISH.md.
+No public announcements made.
+
+### Remaining honest gaps
+1. Live-network publish + Atlas listing (needs SSD box run above).
+2. Delegate origin/user-confirmation gating; delegate manifest format.
+3. Signed tombstones (repo + social edit/delete).
+4. Chunk hex-in-JSON (2x); binary encoding v2.
+5. Domain/handles still Christian's to grab.
+6. Launch posts drafts only. No token sale without counsel.

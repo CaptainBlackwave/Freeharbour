@@ -564,6 +564,11 @@ fn cmd_pull(args: &[String]) -> Res<()> {
         if !entry.sha256.is_empty() && blob.is_file() {
             fs::copy(&blob, &dest).map_err(|e| e.to_string())?;
             println!("  {} (local blob)", entry.path);
+        } else if let Some(loc) = entry.locators.iter().find(|l| l.kind == "iroh") {
+            println!("  {} (iroh ticket)", entry.path);
+            let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+            rt.block_on(freeharbour_transport::fetch_ticket_str(&loc.ref_, &dest))
+                .map_err(|e| format!("iroh fetch {}: {e}", entry.path))?;
         } else if let Some(loc) = entry.locators.iter().find(|l| l.kind == "https") {
             println!("  {} (https {})", entry.path, loc.ref_);
             curl_download(&loc.ref_, &dest)?;
@@ -756,7 +761,23 @@ fn cmd_import(args: &[String]) -> Res<()> {
     if let Some(err) = api.get("error").and_then(|v| v.as_str()) {
         return Err(format!("HF API error for {owner_model}: {err}"));
     }
-    let manifest = build_import_manifest(&id, owner_model, &api, now())?;
+    let mut manifest = build_import_manifest(&id, owner_model, &api, now())?;
+    // Hash small non-LFS files so listings are contract-publishable (hex64 sha256).
+    for f in manifest.files.iter_mut() {
+        if f.sha256.is_empty() && f.size <= 10_000_000 {
+            if let Some(loc) = f.locators.iter().find(|l| l.kind == "https").cloned() {
+                let tmp = blobs_dir().join(".hf-tmp");
+                let _ = fs::create_dir_all(blobs_dir());
+                if curl_download(&loc.ref_, &tmp).is_ok() {
+                    if let Ok(bytes) = fs::read(&tmp) {
+                        f.sha256 = sha256_hex(&bytes);
+                        f.size = bytes.len() as u64;
+                        let _ = fs::rename(&tmp, blobs_dir().join(&f.sha256));
+                    }
+                }
+            }
+        }
+    }
     let n = manifest.files.len();
     let listing = register(&id, manifest)?;
     println!("imported hf:{owner_model} (metadata only, weights not downloaded)");
@@ -819,12 +840,59 @@ fn handle_conn(mut stream: TcpStream) {
             Err(_) => break,
         }
     }
+    // read body per Content-Length
+    let head_end = buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4).unwrap_or(buf.len());
+    let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+    let clen: usize = head.lines().find_map(|l| l.strip_prefix("content-length:"))
+        .and_then(|v| v.trim().parse().ok()).unwrap_or(0).min(1_000_000);
+    while buf.len() < head_end + clen {
+        match stream.read(&mut chunk) { Ok(0) => break, Ok(n) => buf.extend_from_slice(&chunk[..n]), Err(_) => break }
+    }
     if buf.is_empty() { return; }
+    let body: Vec<u8> = buf.get(head_end..head_end + clen).unwrap_or(&[]).to_vec();
     let req = String::from_utf8_lossy(&buf);
     let mut parts = req.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_path = parts.next().unwrap_or("/");
     let path = raw_path.split('?').next().unwrap_or("/");
+    if method == "POST" && path == "/api/publish" {
+        // Accept a UI publish draft; signing/publishing stays a CLI/delegate step.
+        let v: Result<serde_json::Value, _> = serde_json::from_slice(&body);
+        match v {
+            Ok(v) => {
+                let f = home().join("pending-publish.json");
+                let _ = fs::create_dir_all(home());
+                match fs::write(&f, serde_json::to_vec_pretty(&v).unwrap_or_default()) {
+                    Ok(()) => respond(&mut stream, "202 Accepted", "application/json",
+                        b"{\"ok\":true,\"status\":\"draft stored; sign+publish via freeharbour push or delegate\"}\n"),
+                    Err(e) => respond(&mut stream, "500 Internal Server Error", "application/json",
+                        format!("{{\"ok\":false,\"error\":{e:?}}}\n").as_bytes()),
+                }
+            }
+            Err(e) => respond(&mut stream, "400 Bad Request", "application/json",
+                format!("{{\"ok\":false,\"error\":\"invalid JSON: {e}\"}}\n").as_bytes()),
+        }
+        return;
+    }
+    if path.starts_with("/api/social/") {
+        let repo = path["/api/social/".len()..].replace(['/', '\\'], "_");
+        let f = home().join(format!("social-{repo}.json"));
+        if method == "GET" {
+            let b = fs::read(&f).unwrap_or_else(|_| b"{\"likes\":0,\"comments\":[]}".to_vec());
+            respond(&mut stream, "200 OK", "application/json", &b);
+        } else if method == "POST" {
+            if serde_json::from_slice::<serde_json::Value>(&body).is_err() {
+                respond(&mut stream, "400 Bad Request", "application/json", b"{\"ok\":false}\n");
+            } else {
+                let _ = fs::create_dir_all(home());
+                let _ = fs::write(&f, &body);
+                respond(&mut stream, "200 OK", "application/json", b"{\"ok\":true}\n");
+            }
+        } else {
+            respond(&mut stream, "405 Method Not Allowed", "text/plain", b"GET/POST only\n");
+        }
+        return;
+    }
     if method != "GET" {
         respond(&mut stream, "405 Method Not Allowed", "text/plain", b"GET only\n");
         return;
@@ -883,6 +951,60 @@ fn cmd_serve(args: &[String]) -> Res<()> {
     Ok(())
 }
 
+// ---------------------------------------------------------------- transport cmds
+
+fn cmd_seed(args: &[String]) -> Res<()> {
+    let path = PathBuf::from(args.first().ok_or("usage: freeharbour seed <file|dir>")?);
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    rt.block_on(async {
+        let node = freeharbour_transport::IrohNode::spawn(Some(&home().join("iroh-store"))).await
+            .map_err(|e| e.to_string())?;
+        let (info, ticket) = node.add_path(&path).await.map_err(|e| e.to_string())?;
+        println!("seeding {} ({} bytes, sha256 {})", info.name, info.size, info.sha256);
+        println!("ticket: {}", ticket.encode());
+        println!("locator: {{\"type\":\"iroh\",\"ref\":\"{}\"}}", ticket.encode());
+        println!("Ctrl-C to stop.");
+        tokio::signal::ctrl_c().await.map_err(|e| e.to_string())?;
+        Ok::<(), String>(())
+    })
+}
+
+fn cmd_fetch(args: &[String]) -> Res<()> {
+    let ticket = args.first().ok_or("usage: freeharbour fetch <ticket> [--out path]")?.clone();
+    let mut out = PathBuf::from("fetched");
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--out" { i += 1; out = PathBuf::from(args.get(i).ok_or("--out needs a value")?); }
+        i += 1;
+    }
+    let rt = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
+    let info = rt.block_on(freeharbour_transport::fetch_ticket_str(&ticket, &out))
+        .map_err(|e| e.to_string())?;
+    println!("fetched {} ({} bytes, sha256 {}) -> {}", info.name, info.size, info.sha256, out.display());
+    Ok(())
+}
+
+fn cmd_torrent(args: &[String]) -> Res<()> {
+    let path = PathBuf::from(args.first().ok_or("usage: freeharbour torrent <file|dir> [--out x.torrent]")?);
+    let mut out: Option<PathBuf> = None;
+    let mut i = 1;
+    while i < args.len() {
+        if args[i] == "--out" { i += 1; out = Some(PathBuf::from(args.get(i).ok_or("--out needs a value")?)); }
+        i += 1;
+    }
+    let total: u64 = if path.is_file() { fs::metadata(&path).map(|m| m.len()).unwrap_or(0) } else { 0 };
+    let opts = freeharbour_transport::torrent::TorrentOptions {
+        piece_length: freeharbour_transport::torrent::suggested_piece_length(total),
+        ..Default::default()
+    };
+    let exp = freeharbour_transport::torrent::create_torrent(&path, &opts).map_err(|e| e.to_string())?;
+    if let Some(o) = &out { fs::write(o, &exp.metainfo).map_err(|e| e.to_string())?; println!("wrote {}", o.display()); }
+    println!("infohash: {}", exp.info_hash_hex);
+    println!("magnet: {}", exp.magnet);
+    println!("locator: {{\"type\":\"bittorrent\",\"ref\":\"{}\"}}", exp.magnet);
+    Ok(())
+}
+
 // ---------------------------------------------------------------- dispatch
 
 const USAGE: &str = "\
@@ -899,6 +1021,9 @@ USAGE:
   freeharbour verify <dir> --repo <repo_id|slug>
   freeharbour import hf:<owner/model>
   freeharbour serve-registry [--port 8787]
+  freeharbour seed <file|dir>          seed via iroh-blobs, prints ticket
+  freeharbour fetch <ticket> [--out p] fetch+verify by iroh/TCP ticket
+  freeharbour torrent <file|dir> [--out x.torrent]  magnet + .torrent export
 
 State: $FREEHARBOUR_HOME or ~/.freeharbour/ (identity.json, registry.json, blobs/)
 push reads README.md YAML frontmatter (licence/pipeline_tag/tags) as defaults;
@@ -921,6 +1046,9 @@ pub fn run(args: &[String]) -> i32 {
         "verify" => cmd_verify(rest),
         "import" => cmd_import(rest),
         "serve-registry" => cmd_serve(rest),
+        "seed" => cmd_seed(rest),
+        "fetch" => cmd_fetch(rest),
+        "torrent" => cmd_torrent(rest),
         "help" | "--help" | "-h" => { println!("{USAGE}"); return 0; }
         other => {
             eprintln!("unknown command {other:?}\n\n{USAGE}");

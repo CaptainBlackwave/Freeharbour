@@ -1,0 +1,40 @@
+[package]
+name = "freeharbour-delegate"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# NOTE(coordinator): standalone until integrated. On integration: delete the
+# empty [workspace] table below, add "delegate" to workspace members, and
+# switch serde/serde_json/hex/rand to { workspace = true }.
+
+[features]
+# Freenet delegate WASM wrapper (#[delegate] impl at the bottom of lib.rs).
+# The key-management core builds and tests without it, natively and for
+# wasm32-unknown-unknown.
+delegate = ["dep:freenet-stdlib", "freenet-stdlib/contract", "freenet-main-delegate"]
+default = []
+# Marker the #[delegate] macro cfg's its WASM exports on (mirrors
+# freenet-main-contract in the contract crates).
+freenet-main-delegate = []
+trace = ["freenet-stdlib?/trace"]
+
+[dependencies]
+freeharbour-common = { path = "../common" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+hex = "0.4"
+rand = "0.8"
+# Passphrase-encrypted secret export: Argon2id KDF + XChaCha20-Poly1305 AEAD.
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+freenet-stdlib = { version = "0.12.4", optional = true }
+
+# freeharbour-common pulls rand -> getrandom, which refuses to compile for
+# wasm32-unknown-unknown without a backend. On wasm the custom backend in
+# lib.rs fills from the Freenet host RNG when the `delegate` feature is on,
+# and errors (never fabricates randomness) when it is off.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }

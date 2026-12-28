@@ -4,9 +4,48 @@ import {
   shortHash, pullCommand,
 } from './lib.js';
 import { FreenetClient } from './freenet.js';
+import {
+  validatePublishDraft, buildPublishPayload, attemptPublish, publishCliCommand,
+} from './publish.js';
+import {
+  SOCIAL_STORAGE_KEY, deserializeSocial, serializeSocial, toggleLike, likeInfo,
+  addDiscussion, discussionsFor, mergeRemoteSocial,
+} from './social.js';
+import { isPreviewableFile, parseDatasetPreview, renderPreviewTable } from './dataset.js';
+import { predictSentiment, DEMO_EXAMPLES, MODEL_INFO, SPACE_TEMPLATE } from './space-demo.js';
 
 const $ = (id) => document.getElementById(id);
 const state = { listings: [], source: 'loading', filters: { query: '', kind: 'all', licence: 'all', pipeline: 'all', sort: 'recent' } };
+
+// Discussions/likes: localStorage first (works offline/on seed data), merged
+// with the registry proxy (/api/social/<repo_id>) whenever it answers.
+let social = deserializeSocial(localStorage.getItem(SOCIAL_STORAGE_KEY) ?? '');
+function saveSocial() {
+  try { localStorage.setItem(SOCIAL_STORAGE_KEY, serializeSocial(social)); } catch { /* private mode */ }
+}
+async function syncSocial(repoId) {
+  for (const base of ['', 'http://127.0.0.1:8787']) {
+    try {
+      const remote = await fetchJson(`${base}/api/social/${encodeURIComponent(repoId)}`, 2500);
+      social = mergeRemoteSocial(social, repoId, remote);
+      saveSocial();
+      return true;
+    } catch { /* try next / stay local */ }
+  }
+  return false;
+}
+async function postSocial(repoId, payload) {
+  for (const base of ['', 'http://127.0.0.1:8787']) {
+    try {
+      const res = await fetch(`${base}/api/social/${encodeURIComponent(repoId)}`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify(payload),
+      });
+      if (res.ok) return true;
+    } catch { /* offline: local copy already saved */ }
+  }
+  return false;
+}
 
 const KIND_ICON = {
   model: '<svg viewBox="0 0 24 24" width="15" height="15" aria-hidden="true"><path d="M12 3 4 7v10l8 4 8-4V7zM4 7l8 4 8-4M12 11v10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>',
@@ -108,7 +147,7 @@ async function copyText(text, btn) {
 function renderDetail(repoId) {
   const l = state.listings.find((x) => x.repo_id === repoId);
   const view = $('detail-view');
-  $('browse-view').hidden = true; view.hidden = false;
+  $('browse-view').hidden = true; $('page-view').hidden = true; view.hidden = false;
   if (!l) {
     view.innerHTML = `<a class="back" href="#/">← All listings</a>
       <div class="state"><h2>Listing not found</h2><p><code>${escapeHtml(repoId)}</code> is not in this registry.</p></div>`;
@@ -151,9 +190,37 @@ function renderDetail(repoId) {
           ${files.length ? `<div class="tablewrap"><table><thead><tr><th>Path</th><th>Size</th><th>SHA-256</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>`
             : '<p>No files in this manifest.</p>'}
         </section>
+        ${files.some((f) => isPreviewableFile(f.path)) || l.kind === 'dataset' ? `
+        <section class="panel" style="margin-top:18px"><h2>Dataset preview</h2>
+          <p class="muted">Sample rows from a CSV/JSONL file, parsed and escaped in your browser.</p>
+          <div class="row-actions">
+            ${files.filter((f) => isPreviewableFile(f.path)).map((f) =>
+              `<button class="btn secondary" type="button" data-preview="${escapeHtml(f.path)}">Preview ${escapeHtml(f.path)}</button>`).join('')}
+          </div>
+          <div id="preview-out" aria-live="polite"></div>
+          <details class="paste-preview"><summary>Offline? Paste a CSV/JSONL sample</summary>
+            <label>Format <select id="paste-format"><option value="csv">CSV</option><option value="jsonl">JSONL</option><option value="tsv">TSV</option></select></label>
+            <textarea id="paste-sample" rows="5" placeholder="station,temp&#10;Halifax,3.5" aria-label="Paste CSV or JSONL sample"></textarea>
+            <button class="btn secondary" type="button" id="paste-preview-btn">Render preview</button>
+          </details>
+        </section>` : ''}
+        <section class="panel" style="margin-top:18px"><h2>Discussions</h2>
+          <div id="discussion-list" aria-live="polite"></div>
+          <form id="discussion-form" class="stack-form">
+            <label>Your name <input name="author" maxlength="60" autocomplete="name" placeholder="anonymous"></label>
+            <label>Comment <textarea name="body" rows="3" maxlength="2000" required placeholder="Ask a question, report an issue, share results…"></textarea></label>
+            <p class="form-error" id="discussion-error" role="alert" hidden></p>
+            <button class="btn" type="submit">Post comment</button>
+            <p class="muted" id="social-note">Saved on this device; synced to the registry when a proxy answers.</p>
+          </form>
+        </section>
       </div>
       <aside>
-        <section class="panel"><h2>Pull with the CLI</h2>
+        <section class="panel"><h2>Like</h2>
+          <button class="btn secondary like-btn" id="like-btn" type="button" aria-pressed="false"></button>
+          <p class="muted">Likes are stored locally and synced when a registry proxy is reachable.</p>
+        </section>
+        <section class="panel" style="margin-top:18px"><h2>Pull with the CLI</h2>
           <div class="pull"><code id="pull-cmd">${escapeHtml(pullCommand(l))}</code>
           <button class="btn" id="copy-pull" type="button">Copy</button></div>
           <p style="color:var(--muted);font-size:.9rem">Verifies every file against its signed manifest hash before writing it.</p>
@@ -162,13 +229,215 @@ function renderDetail(repoId) {
       </aside>
     </div>`;
   $('copy-pull').addEventListener('click', (e) => copyText(pullCommand(l), e.currentTarget));
+
+  // --- likes + discussions (local state, proxy sync when available) ---
+  const renderSocial = () => {
+    const info = likeInfo(social, l.repo_id);
+    const btn = $('like-btn');
+    btn.setAttribute('aria-pressed', String(info.liked));
+    btn.classList.toggle('liked', info.liked);
+    btn.textContent = `${info.liked ? '♥ Liked' : '♡ Like'} · ${info.count}`;
+    const posts = discussionsFor(social, l.repo_id);
+    $('discussion-list').innerHTML = posts.length ? posts.map((p) => `
+      <article class="post">
+        <header><strong>${escapeHtml(p.author)}</strong>
+          <time>${escapeHtml(p.ts ? new Date(p.ts).toLocaleString() : '')}</time>
+          ${p.pending ? '<span class="badge">on this device</span>' : ''}</header>
+        <div class="markdown">${renderMarkdown(p.body)}</div>
+      </article>`).join('')
+      : '<p class="muted">No comments yet — start the discussion.</p>';
+  };
+  renderSocial();
+  syncSocial(l.repo_id).then((synced) => {
+    if (synced && location.hash.includes(encodeURIComponent(l.repo_id))) {
+      renderSocial();
+      $('social-note').textContent = 'Synced with the registry proxy.';
+    }
+  });
+  $('like-btn').addEventListener('click', async () => {
+    social = toggleLike(social, l.repo_id);
+    saveSocial(); renderSocial();
+    await postSocial(l.repo_id, { type: 'like', liked: likeInfo(social, l.repo_id).liked });
+  });
+  $('discussion-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const fd = new FormData(e.currentTarget);
+    const result = addDiscussion(social, l.repo_id, {
+      author: fd.get('author'), body: fd.get('body'),
+    });
+    const err = $('discussion-error');
+    if (!result.ok) { err.hidden = false; err.textContent = result.error; return; }
+    err.hidden = true;
+    social = result.state; saveSocial(); renderSocial();
+    e.currentTarget.reset();
+    const synced = await postSocial(l.repo_id, { type: 'discussion', post: result.post });
+    if (synced) { await syncSocial(l.repo_id); renderSocial(); }
+  });
+
+  // --- dataset preview ---
+  const previewOut = $('preview-out');
+  if (previewOut) {
+    for (const btn of view.querySelectorAll('[data-preview]')) {
+      btn.addEventListener('click', async () => {
+        const file = files.find((f) => f.path === btn.dataset.preview);
+        previewOut.innerHTML = '<p class="muted">Loading sample…</p>';
+        try {
+          const res = await fetch(downloadUrl(file));
+          if (!res.ok) throw new Error(`HTTP ${res.status}`);
+          const text = (await res.text()).slice(0, 512 * 1024);
+          previewOut.innerHTML = renderPreviewTable(parseDatasetPreview(text, file.path));
+        } catch (err) {
+          previewOut.innerHTML = `<p class="form-error">Could not fetch ${escapeHtml(file.path)} (${escapeHtml(err.message ?? err)}). ` +
+            'The blob/CLI may be offline — paste a sample below instead, or pull the dataset with the CLI.</p>';
+        }
+      });
+    }
+    $('paste-preview-btn')?.addEventListener('click', () => {
+      previewOut.innerHTML = renderPreviewTable(
+        parseDatasetPreview($('paste-sample').value, $('paste-format').value));
+    });
+  }
+  window.scrollTo(0, 0);
+}
+
+// ---------- Publish page ----------
+function renderPublish() {
+  $('browse-view').hidden = true; $('detail-view').hidden = true;
+  const view = $('page-view'); view.hidden = false;
+  const saved = (() => { try { return JSON.parse(localStorage.getItem('freeharbour:draft') ?? 'null'); } catch { return null; } })();
+  view.innerHTML = `
+    <a class="back" href="#/">← All listings</a>
+    <div class="detail-head"><h1>Publish to Freeharbour</h1>
+      <p class="muted">Compose a listing, then sign &amp; publish via your Freenet delegate
+      (or the local CLI proxy on port 8787). Your owner id comes from your signing key —
+      it is never typed into this page. If nothing answers, the draft is kept on this
+      device and you get the exact CLI command to publish it later.</p></div>
+    <form id="publish-form" class="panel stack-form" novalidate>
+      <div class="form-grid">
+        <label>Kind <select name="kind">
+          ${['model', 'dataset', 'space'].map((k) => `<option ${saved?.kind === k ? 'selected' : ''}>${k}</option>`).join('')}
+        </select></label>
+        <label>Slug <input name="slug" required placeholder="my-model-7b" value="${escapeHtml(saved?.slug ?? '')}"></label>
+        <label>Licence <input name="licence" required placeholder="apache-2.0" value="${escapeHtml(saved?.licence ?? '')}"></label>
+        <label>Task / pipeline <input name="pipeline_tag" placeholder="text-generation" value="${escapeHtml(saved?.pipeline_tag ?? '')}"></label>
+        <label>Base model <input name="base_model" placeholder="optional" value="${escapeHtml(saved?.base_model ?? '')}"></label>
+        <label>Tags (comma separated) <input name="tags" placeholder="gguf, english" value="${escapeHtml(saved?.tags ?? '')}"></label>
+        <label>Languages <input name="language" placeholder="en, gd" value="${escapeHtml(saved?.language ?? '')}"></label>
+        <label>Revision message <input name="message" placeholder="Initial publish" value="${escapeHtml(saved?.message ?? '')}"></label>
+      </div>
+      <label>Card markdown <textarea name="card_markdown" rows="7" placeholder="# My model&#10;&#10;What it does, how to use it, limitations…">${escapeHtml(saved?.card_markdown ?? '')}</textarea></label>
+      <label>Files — one per line: <code>path | size_bytes | sha256 | https://locator (optional)</code>
+        <textarea name="files" rows="4" spellcheck="false" placeholder="model.gguf | 4100000000 | ${'a'.repeat(64)}">${escapeHtml(saved?.files ?? '')}</textarea></label>
+      <div class="row-actions">
+        <button class="btn" type="submit">Sign &amp; publish</button>
+        <button class="btn secondary" type="button" id="publish-preview-btn">Preview payload</button>
+        <button class="btn secondary" type="button" id="publish-download-btn">Download draft JSON</button>
+      </div>
+      <div id="publish-result" aria-live="polite"></div>
+    </form>`;
+  const form = $('publish-form');
+  const readDraft = () => {
+    const fd = new FormData(form);
+    const input = Object.fromEntries(['kind', 'slug', 'licence', 'pipeline_tag', 'base_model',
+      'tags', 'language', 'message', 'card_markdown', 'files'].map((k) => [k, fd.get(k) ?? '']));
+    try { localStorage.setItem('freeharbour:draft', JSON.stringify(input)); } catch { /* ignore */ }
+    return validatePublishDraft(input);
+  };
+  const showErrors = (errors) => {
+    $('publish-result').innerHTML = `<div class="banner" role="alert"><strong>Fix these first:</strong><ul>${
+      errors.map((e) => `<li>${escapeHtml(e)}</li>`).join('')}</ul></div>`;
+  };
+  $('publish-preview-btn').addEventListener('click', () => {
+    const { ok, errors, draft } = readDraft();
+    if (!ok) return showErrors(errors);
+    $('publish-result').innerHTML = `<h2>Unsigned payload (delegate signs this)</h2>
+      <pre class="payload">${escapeHtml(JSON.stringify(buildPublishPayload(draft), null, 2))}</pre>`;
+  });
+  $('publish-download-btn').addEventListener('click', () => {
+    const { ok, errors, draft } = readDraft();
+    if (!ok) return showErrors(errors);
+    const blob = new Blob([JSON.stringify(buildPublishPayload(draft), null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'freeharbour-draft.json'; a.click();
+    URL.revokeObjectURL(a.href);
+  });
+  form.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const { ok, errors, draft } = readDraft();
+    if (!ok) return showErrors(errors);
+    const out = $('publish-result');
+    out.innerHTML = '<p class="muted">Asking your delegate / CLI proxy to sign &amp; publish…</p>';
+    // Delegate stub first (FreenetClient.signAndPublish), then CLI proxy endpoints.
+    const delegate = await freenet.signAndPublish(buildPublishPayload(draft)).catch(() => null);
+    const result = delegate?.ok ? delegate : await attemptPublish(buildPublishPayload(draft));
+    if (result.ok) {
+      const repoId = result.response?.repo_id;
+      out.innerHTML = `<div class="banner live">Published${repoId ? ` as <code>${escapeHtml(repoId)}</code>` : ''} via ${escapeHtml(result.endpoint ?? 'delegate')}.</div>`;
+    } else if (result.offline) {
+      out.innerHTML = `<div class="banner" role="status"><strong>You're offline from Freeharbour.</strong>
+        No delegate or CLI proxy answered (${escapeHtml(result.attempts.join(' · '))}).
+        Your draft is saved on this device. Start the CLI / Freenet node and retry, or publish from a terminal:
+        <div class="pull" style="margin-top:10px"><code>${escapeHtml(publishCliCommand(draft))}</code></div></div>`;
+    } else {
+      out.innerHTML = `<div class="banner" role="alert"><strong>The registry rejected this draft.</strong>
+        ${escapeHtml(result.attempts.join(' · '))} Your draft is saved on this device.</div>`;
+    }
+  });
+  window.scrollTo(0, 0);
+}
+
+// ---------- Spaces template page ----------
+function renderSpaceDemo() {
+  $('browse-view').hidden = true; $('detail-view').hidden = true;
+  const view = $('page-view'); view.hidden = false;
+  view.innerHTML = `
+    <a class="back" href="#/">← All listings</a>
+    <div class="detail-head"><span class="kind">${KIND_ICON.space}space · template</span>
+      <h1>${escapeHtml(SPACE_TEMPLATE.name)}</h1>
+      <p class="muted">${escapeHtml(SPACE_TEMPLATE.note)}</p></div>
+    <section class="panel stack-form">
+      <label>Try the model — type a sentence
+        <textarea id="space-input" rows="3" placeholder="I love this harbour…"></textarea></label>
+      <div class="row-actions">
+        <button class="btn" type="button" id="space-run">Run inference (in your browser)</button>
+        ${DEMO_EXAMPLES.map((ex, i) => `<button class="btn secondary" type="button" data-example="${i}">Example ${i + 1}</button>`).join('')}
+      </div>
+      <div id="space-out" aria-live="polite"></div>
+      <p class="muted">Model card: ${escapeHtml(MODEL_INFO.algorithm)} · trained on
+        ${MODEL_INFO.trainingSentences} sentences · vocabulary ${MODEL_INFO.vocabulary} words ·
+        labels ${MODEL_INFO.labels.map(escapeHtml).join(', ')}. No network, no CDN — inference is pure JS on this page.</p>
+    </section>`;
+  const run = () => {
+    const text = $('space-input').value;
+    const r = predictSentiment(text);
+    const bars = MODEL_INFO.labels.map((label) => {
+      const pct = Math.round((r.probabilities[label] ?? 0) * 100);
+      return `<div class="prob-row"><span>${escapeHtml(label)}</span>
+        <span class="prob-bar"><span style="width:${pct}%"></span></span><strong>${pct}%</strong></div>`;
+    }).join('');
+    $('space-out').innerHTML = r.label
+      ? `<h2>Prediction: ${escapeHtml(r.label)}</h2>${bars}
+         <p class="muted">Words that pushed it there: ${
+           r.tokens.slice(0, 6).map((t) => `<span class="badge">${escapeHtml(t.token)} ${t.weight >= 0 ? '+' : ''}${t.weight.toFixed(2)}</span>`).join(' ') || 'none'}</p>`
+      : `<p class="muted">No known words yet — try one of the examples. (Prior shown below.)</p>${bars}`;
+  };
+  $('space-run').addEventListener('click', run);
+  $('space-input').addEventListener('input', run);
+  for (const btn of view.querySelectorAll('[data-example]')) {
+    btn.addEventListener('click', () => { $('space-input').value = DEMO_EXAMPLES[Number(btn.dataset.example)]; run(); });
+  }
   window.scrollTo(0, 0);
 }
 
 function route() {
   const m = location.hash.match(/^#\/repo\/(.+)$/);
   if (m) renderDetail(decodeURIComponent(m[1]));
-  else { $('detail-view').hidden = true; $('browse-view').hidden = false; renderBrowse(); }
+  else if (location.hash === '#/publish') renderPublish();
+  else if (location.hash === '#/space-demo') renderSpaceDemo();
+  else {
+    $('detail-view').hidden = true; $('page-view').hidden = true;
+    $('browse-view').hidden = false; renderBrowse();
+  }
 }
 
 async function init() {
@@ -187,7 +456,7 @@ async function init() {
 }
 
 // Controls
-$('search').addEventListener('input', (e) => { state.filters.query = e.target.value; if (location.hash.startsWith('#/repo/')) location.hash = '#/'; renderBrowse(); });
+$('search').addEventListener('input', (e) => { state.filters.query = e.target.value; if (location.hash && location.hash !== '#/') location.hash = '#/'; renderBrowse(); });
 $('kind-tabs').addEventListener('click', (e) => {
   const btn = e.target.closest('[data-kind]'); if (!btn) return;
   state.filters.kind = btn.dataset.kind;

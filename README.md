@@ -1,5 +1,7 @@
 # Freeharbour
 
+**v0.2 (Dec 28, 2026):** iroh-blobs transport + BitTorrent export, delegate signing with encrypted export, discussions/likes contract + UI, publish flow, dataset preview, Spaces template, live HF import, CI. 58 Rust + 16 UI tests. Live Freenet publish script ready for a real server (VM egress blocks gateway join). See DELIVERY.md.
+
 The model hub nobody can shut down.
 
 Freeharbour is a Hugging Face alternative built on Freenet 1.0. Model

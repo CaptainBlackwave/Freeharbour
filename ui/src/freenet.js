@@ -53,6 +53,20 @@ export class FreenetClient {
     return null;
   }
 
+  /**
+   * Delegate signing stub for the publish flow. A real delegate holds the
+   * owner's key inside the Freenet node, signs the manifest, derives
+   * owner_id, and PUTs the registry-shard update — the page never sees a
+   * private key. Until that delegate is wired, this reports not-ready and
+   * the caller falls back to the CLI proxy endpoint (/api/publish).
+   */
+  async signAndPublish(_payload) {
+    if (!this.connected) return { ok: false, offline: true, attempts: ['delegate: node offline'] };
+    // TODO(freenet): send {type:'delegate', action:'sign-and-publish', payload}
+    // and await the signed listing / repo_id.
+    return { ok: false, offline: true, attempts: ['delegate: signing not wired yet'] };
+  }
+
   handleMessage(_data) { /* TODO(freenet): dispatch subscription updates. */ }
 
   close() { try { this.ws?.close(); } catch { /* ignore */ } this.connected = false; this.#emit(); }
