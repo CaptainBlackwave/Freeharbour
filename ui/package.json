@@ -1,0 +1,12 @@
+{
+  "description": "Freeharbour web UI \u2014 zero-dependency static site (no CDN assets; Freenet gateway CSP safe).",
+  "name": "freeharbour-ui",
+  "private": true,
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "serve": "node scripts/serve.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "type": "module",
+  "version": "0.1.0"
+}

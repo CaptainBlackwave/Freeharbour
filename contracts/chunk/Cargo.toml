@@ -1,0 +1,25 @@
+[package]
+name = "freeharbour-contract-chunk"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+contract = ["freenet-stdlib/contract"]
+default = ["freenet-main-contract"]
+freenet-main-contract = []
+trace = ["freenet-stdlib/trace"]
+
+[dependencies]
+freeharbour-common = { path = "../../common" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+freenet-stdlib = "0.12.4"
+
+# freeharbour-common pulls rand -> getrandom, which refuses to compile for
+# wasm32-unknown-unknown without a backend. Contracts are deterministic and
+# never generate keys; register an always-error custom backend (see lib.rs).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["custom"] }

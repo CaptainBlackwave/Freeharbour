@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Freeharbour — models, datasets and spaces on Freenet.">
+<title>Freeharbour</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cpath fill='%232dd4bf' d='M16 3v18M8 12h16M6 21c3 3 7 4 10 4s7-1 10-4l-2 6H8z' stroke='%232dd4bf' stroke-width='2.4' fill='none' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#/" aria-label="Freeharbour home">
+    <svg viewBox="0 0 32 32" width="28" height="28" aria-hidden="true"><path d="M16 3v18M8 12h16M6 21c3 3 7 4 10 4s7-1 10-4l-2 6H8z" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    <span>Freeharbour</span>
+  </a>
+  <div class="searchwrap">
+    <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="11" cy="11" r="7" fill="none" stroke="currentColor" stroke-width="2"/><path d="m20 20-3.8-3.8" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <input id="search" type="search" placeholder="Search models, datasets, spaces, tags…" autocomplete="off" aria-label="Search listings">
+  </div>
+  <span id="node-status" class="node-status" title="Freenet node connection (ws://127.0.0.1:7509)">
+    <span class="dot" aria-hidden="true"></span><span id="node-status-text">node: checking…</span>
+  </span>
+</header>
+
+<main id="app" tabindex="-1">
+  <section id="browse-view">
+    <div class="hero">
+      <h1>Models, datasets &amp; spaces — harboured on Freenet.</h1>
+      <p>Decentralised, content-addressed, signed by their owners. No central registry to take down.</p>
+    </div>
+    <div id="source-banner" class="banner" hidden></div>
+    <div class="toolbar" role="group" aria-label="Filters">
+      <div class="kind-tabs" id="kind-tabs" role="tablist" aria-label="Kind">
+        <button data-kind="all" class="active" role="tab" aria-selected="true">All</button>
+        <button data-kind="model" role="tab" aria-selected="false">Models</button>
+        <button data-kind="dataset" role="tab" aria-selected="false">Datasets</button>
+        <button data-kind="space" role="tab" aria-selected="false">Spaces</button>
+      </div>
+      <label>Licence <select id="licence-filter"><option value="all">All licences</option></select></label>
+      <label>Task <select id="pipeline-filter"><option value="all">All tasks</option></select></label>
+      <label>Sort
+        <select id="sort">
+          <option value="recent">Recently updated</option>
+          <option value="name">Name</option>
+          <option value="size">Largest</option>
+        </select>
+      </label>
+    </div>
+    <p id="result-count" class="result-count" aria-live="polite"></p>
+    <div id="grid" class="grid" aria-live="polite"></div>
+    <div id="empty" class="state" hidden>
+      <h2>Nothing in this part of the harbour</h2>
+      <p>No listings match. Try a different search or clear the filters.</p>
+      <button id="clear-filters" class="btn">Clear search &amp; filters</button>
+    </div>
+    <div id="error" class="state error" hidden>
+      <h2>Could not load the registry</h2>
+      <p id="error-detail"></p>
+      <button id="retry" class="btn">Retry</button>
+    </div>
+  </section>
+  <section id="detail-view" hidden></section>
+</main>
+
+<footer>
+  <p>Freeharbour · Freenet 1.0 · Pull anything with <code>freeharbour pull &lt;owner&gt;/&lt;slug&gt;</code></p>
+</footer>
+<script type="module" src="src/app.js"></script>
+</body>
+</html>

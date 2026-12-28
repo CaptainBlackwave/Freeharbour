@@ -1,0 +1,1 @@
+{"freeharbour_demo":true,"model":{"merges":[],"type":"BPE","unk_token":"<unk>","vocab":{"</s>":2,"<s>":1,"<unk>":0,"free":5,"harbour":4,"model":6,"the":3}},"note":"Tokenizer stub for the Freeharbour CLI example. Tiny byte level vocabulary, not a real trained tokenizer.","version":"1.0"}

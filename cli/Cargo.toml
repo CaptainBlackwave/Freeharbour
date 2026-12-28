@@ -1,0 +1,19 @@
+[package]
+name = "freeharbour-cli"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+name = "freeharbour_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "freeharbour"
+path = "src/main.rs"
+
+[dependencies]
+freeharbour-common = { path = "../common" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }

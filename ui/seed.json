@@ -1,0 +1,490 @@
+{
+  "listings": {
+    "dd14be95023fe23f/harbour-7b-instruct": {
+      "repo_id": "dd14be95023fe23f/harbour-7b-instruct",
+      "slug": "harbour-7b-instruct",
+      "owner_id": "dd14be95023fe23f",
+      "public_key": "b219a42f98ec2f79e6a9511a6a3ccb6edf6d7f1e98c8a94467a599aef8b09abf",
+      "kind": "model",
+      "card": {
+        "licence": "apache-2.0",
+        "pipeline_tag": "text-generation",
+        "tags": [
+          "llm",
+          "instruct",
+          "gguf",
+          "quantized"
+        ],
+        "base_model": null,
+        "language": [
+          "en",
+          "fr"
+        ]
+      },
+      "latest_rev": "e617d14adc05f863a1ed8f34e90f66dec150e8cc792bc8b509a95553b7a0f0f6",
+      "manifest": {
+        "v": 1,
+        "kind": "model",
+        "repo_id": "dd14be95023fe23f/harbour-7b-instruct",
+        "slug": "harbour-7b-instruct",
+        "owner_id": "dd14be95023fe23f",
+        "public_key": "b219a42f98ec2f79e6a9511a6a3ccb6edf6d7f1e98c8a94467a599aef8b09abf",
+        "created_unix": 1766448000,
+        "message": "v1.2: Q4_K_M + Q8_0 quants",
+        "card": {
+          "licence": "apache-2.0",
+          "pipeline_tag": "text-generation",
+          "tags": [
+            "llm",
+            "instruct",
+            "gguf",
+            "quantized"
+          ],
+          "base_model": null,
+          "language": [
+            "en",
+            "fr"
+          ]
+        },
+        "card_markdown": "# Harbour 7B Instruct\n\nA **7B instruction-tuned** model trained for Atlantic-Canadian English and French.\n\n## Usage\n\n- Pull with the Freeharbour CLI\n- Run the `Q4_K_M` quant on any laptop with 8 GB RAM\n- Chat template: `chatml`\n\n## Licence\n\nApache-2.0. See [the model card](https://example.org/harbour-7b) for evals.\n\n> Demo listing bundled with the UI \u2014 not a real model.",
+        "files": [
+          {
+            "path": "config.json",
+            "size": 612,
+            "sha256": "19a643e4204ad19bf67e1267012970e69891621174fe259ae5e9629ffb17f138",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "tokenizer.json",
+            "size": 1843200,
+            "sha256": "5244046968a407273cbad52f7d2be4eb96acde04f28a770f11bccc85870f5a4d",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "harbour-7b-q4_k_m.gguf",
+            "size": 4080218931,
+            "sha256": "c23debd6341d1886994c0c556567a6ce68948d130564698817aed970826b6090",
+            "chunks": [],
+            "locators": [
+              {
+                "type": "https",
+                "ref_": "https://example.org/harbour-7b-q4.gguf"
+              }
+            ]
+          },
+          {
+            "path": "harbour-7b-q8_0.gguf",
+            "size": 7168147456,
+            "sha256": "2ef5705ec939310626ce79b6ac6e976aff456dba7b696300dad174db2c277d37",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "README.md",
+            "size": 3412,
+            "sha256": "e900c5ba7a564ec14c29dbeaf448a1b306b967f5890c6bc7e84ded044977f7b5",
+            "chunks": [],
+            "locators": []
+          }
+        ],
+        "tree_root": "723087285d4c6831f4c1797f132902e0db2a75a18cb18692072f4fe2882d94fe",
+        "signature": "6ccc508b1f2e5d1bf95a83621bc71ebfbc6596b15d1461d710ad61e741d22128"
+      },
+      "updated_unix": 1766448000,
+      "signature": "56b75dd16fa8b67b91e9fa5fa354fa4f0e4f3419e5597985a7f6d6ddd47bd0f1"
+    },
+    "dd14be95023fe23f/tidepool-embed-small": {
+      "repo_id": "dd14be95023fe23f/tidepool-embed-small",
+      "slug": "tidepool-embed-small",
+      "owner_id": "dd14be95023fe23f",
+      "public_key": "b219a42f98ec2f79e6a9511a6a3ccb6edf6d7f1e98c8a94467a599aef8b09abf",
+      "kind": "model",
+      "card": {
+        "licence": "mit",
+        "pipeline_tag": "feature-extraction",
+        "tags": [
+          "embeddings",
+          "sentence-transformers",
+          "onnx"
+        ],
+        "base_model": "bert-base",
+        "language": [
+          "en"
+        ]
+      },
+      "latest_rev": "a020a649ee69393cbdb52d686bf629c7f10ccdbbed74024a7344990508e9fa18",
+      "manifest": {
+        "v": 1,
+        "kind": "model",
+        "repo_id": "dd14be95023fe23f/tidepool-embed-small",
+        "slug": "tidepool-embed-small",
+        "owner_id": "dd14be95023fe23f",
+        "public_key": "b219a42f98ec2f79e6a9511a6a3ccb6edf6d7f1e98c8a94467a599aef8b09abf",
+        "created_unix": 1765929600,
+        "message": "initial release",
+        "card": {
+          "licence": "mit",
+          "pipeline_tag": "feature-extraction",
+          "tags": [
+            "embeddings",
+            "sentence-transformers",
+            "onnx"
+          ],
+          "base_model": "bert-base",
+          "language": [
+            "en"
+          ]
+        },
+        "card_markdown": "# Tidepool Embed Small\n\n384-dim sentence embeddings, **ONNX** export included.\n\n- 33M parameters\n- Fast on CPU\n- Good for local search over your own harbour of documents",
+        "files": [
+          {
+            "path": "config.json",
+            "size": 480,
+            "sha256": "40a0a4ee22f18c49c1c375b5a54f41d28989a42edccac39b3817a7d2d0aff904",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "model.onnx",
+            "size": 90439680,
+            "sha256": "4e138e6d8fb9f1ac12e655351f75057c15d9e73041b7f8fd666cad63c55dac37",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "vocab.txt",
+            "size": 231508,
+            "sha256": "3e48e289f0a33741da9387b33ee3966dfecdb93625051cfb339b0468334fee5b",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "README.md",
+            "size": 1204,
+            "sha256": "f41037328daff807a7ab482c0e6a3910efa7ea411925a28e8c9a075e451fe1d8",
+            "chunks": [],
+            "locators": []
+          }
+        ],
+        "tree_root": "eaf4118353de6fd0fd7b7b8c6ec9ec94454e91a6832087e9eca37b74d61d75cd",
+        "signature": "45f0243ddabd43a1aea1a019b6bd784caf973976f05ae8689e422d2579b14398"
+      },
+      "updated_unix": 1765929600,
+      "signature": "6d759196105e9f57f55de7d67c69db5ad7c12e645f26810543cbcc51828b5b58"
+    },
+    "acc0610079641702/cape-breton-weather-observations": {
+      "repo_id": "acc0610079641702/cape-breton-weather-observations",
+      "slug": "cape-breton-weather-observations",
+      "owner_id": "acc0610079641702",
+      "public_key": "7c61db70cabd12db087bdf1fc13c86e7b0edcde414f56c2972542967ec860bef",
+      "kind": "dataset",
+      "card": {
+        "licence": "cc-by-4.0",
+        "pipeline_tag": null,
+        "tags": [
+          "weather",
+          "climate",
+          "timeseries",
+          "canada"
+        ],
+        "base_model": null,
+        "language": [
+          "en"
+        ]
+      },
+      "latest_rev": "249b4513c037e25b08dbc2de33db5acc128e42df341709a45bbdb152f60a3225",
+      "manifest": {
+        "v": 1,
+        "kind": "dataset",
+        "repo_id": "acc0610079641702/cape-breton-weather-observations",
+        "slug": "cape-breton-weather-observations",
+        "owner_id": "acc0610079641702",
+        "public_key": "7c61db70cabd12db087bdf1fc13c86e7b0edcde414f56c2972542967ec860bef",
+        "created_unix": 1766188800,
+        "message": "add 2025 stations",
+        "card": {
+          "licence": "cc-by-4.0",
+          "pipeline_tag": null,
+          "tags": [
+            "weather",
+            "climate",
+            "timeseries",
+            "canada"
+          ],
+          "base_model": null,
+          "language": [
+            "en"
+          ]
+        },
+        "card_markdown": "# Cape Breton Weather Observations\n\nHourly station observations, 1980\u20132025, cleaned and deduplicated.\n\n## Splits\n\n- `train.parquet` \u2014 1980\u20132020\n- `test.parquet` \u2014 2021\u20132025\n\nSource data: public station records, CC-BY-4.0.",
+        "files": [
+          {
+            "path": "train.parquet",
+            "size": 482344960,
+            "sha256": "ad3c01aafb05b95f712d38bea273ebbdb48cf95899a3e04c256a7a50a3936719",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "test.parquet",
+            "size": 61236864,
+            "sha256": "a85650f403d2a8ea7165256c07c2ffd30772dbd83a0ec0ff052e1a4d44820fb4",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "stations.csv",
+            "size": 18432,
+            "sha256": "5328ff6077bfa8afcfea2e5815e51aace8f0bf7f28825ad579da0363a8b0995e",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "README.md",
+            "size": 2210,
+            "sha256": "d0f03e852a9ad9849c4e285a873f9dfb99ae99c8e92412d42ff195e3613d7cdf",
+            "chunks": [],
+            "locators": []
+          }
+        ],
+        "tree_root": "fc31265c843a0bb36a981a1d2de479f8522c2df0d01342130de12ab32894e038",
+        "signature": "c09dd813cf3e22b9bd736e65ce5cd5702b6881c60426c047298a4efa16f4ec47"
+      },
+      "updated_unix": 1766188800,
+      "signature": "b93998244464e650cdd56ee1c9ca0b97e04e70d9d40f1e18804f5c348747a9ec"
+    },
+    "acc0610079641702/gaelic-speech-corpus": {
+      "repo_id": "acc0610079641702/gaelic-speech-corpus",
+      "slug": "gaelic-speech-corpus",
+      "owner_id": "acc0610079641702",
+      "public_key": "7c61db70cabd12db087bdf1fc13c86e7b0edcde414f56c2972542967ec860bef",
+      "kind": "dataset",
+      "card": {
+        "licence": "cc-by-nc-4.0",
+        "pipeline_tag": "automatic-speech-recognition",
+        "tags": [
+          "audio",
+          "speech",
+          "gaelic",
+          "low-resource"
+        ],
+        "base_model": null,
+        "language": [
+          "gd",
+          "en"
+        ]
+      },
+      "latest_rev": "8094df0a9219182908c6adc65893b2ecf1d9889cb5f4df22542faca900710656",
+      "manifest": {
+        "v": 1,
+        "kind": "dataset",
+        "repo_id": "acc0610079641702/gaelic-speech-corpus",
+        "slug": "gaelic-speech-corpus",
+        "owner_id": "acc0610079641702",
+        "public_key": "7c61db70cabd12db087bdf1fc13c86e7b0edcde414f56c2972542967ec860bef",
+        "created_unix": 1765324800,
+        "message": "v0.3 transcripts reviewed",
+        "card": {
+          "licence": "cc-by-nc-4.0",
+          "pipeline_tag": "automatic-speech-recognition",
+          "tags": [
+            "audio",
+            "speech",
+            "gaelic",
+            "low-resource"
+          ],
+          "base_model": null,
+          "language": [
+            "gd",
+            "en"
+          ]
+        },
+        "card_markdown": "# Gaelic Speech Corpus\n\n**42 hours** of Scottish Gaelic speech with aligned transcripts.\n\n- Speakers consented for research use\n- 16 kHz WAV, tarred by speaker\n- Non-commercial licence \u2014 check before shipping a product",
+        "files": [
+          {
+            "path": "audio.tar",
+            "size": 2902458368,
+            "sha256": "3c4631be7bf5bb03685caaa9c7aac6cca883d362dc457882884f09b4b7e166e2",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "transcripts.jsonl",
+            "size": 8388608,
+            "sha256": "8229dd31d610f5d5141358e922cdc99deeb7c2ac3b820a78491eba446b3e139c",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "README.md",
+            "size": 1876,
+            "sha256": "37189da8239795cb294c601f1d5bb1917403e173e838db01243a4f0b4e23c00e",
+            "chunks": [],
+            "locators": []
+          }
+        ],
+        "tree_root": "b8b0f0634959f7e3c3e46806b018f4734f52723bedc2f6d1eab9dac9f4968b58",
+        "signature": "d7ee05c4ec8468391c4c6cc95b0dc0e166d08ac238c6948bfaaa8e36912e7a71"
+      },
+      "updated_unix": 1765324800,
+      "signature": "e172ac414b6e8d3a2c1b21f743bae08033a28bb3e7d9ccbf86a4d094c773d2fa"
+    },
+    "5ee79ea0ee2dc19e/whisper-harbour-demo": {
+      "repo_id": "5ee79ea0ee2dc19e/whisper-harbour-demo",
+      "slug": "whisper-harbour-demo",
+      "owner_id": "5ee79ea0ee2dc19e",
+      "public_key": "2da571a5e82d70015ecf113187e781de3133290e9a483f2b4b2ed929c3b29379",
+      "kind": "space",
+      "card": {
+        "licence": "mit",
+        "pipeline_tag": "automatic-speech-recognition",
+        "tags": [
+          "demo",
+          "whisper",
+          "gradio"
+        ],
+        "base_model": "whisper-small",
+        "language": [
+          "en",
+          "fr",
+          "gd"
+        ]
+      },
+      "latest_rev": "11fb8cc253daa82edb7d96a3f24aaeff7e56eaeac96f6bc5692fd42379d76c49",
+      "manifest": {
+        "v": 1,
+        "kind": "space",
+        "repo_id": "5ee79ea0ee2dc19e/whisper-harbour-demo",
+        "slug": "whisper-harbour-demo",
+        "owner_id": "5ee79ea0ee2dc19e",
+        "public_key": "2da571a5e82d70015ecf113187e781de3133290e9a483f2b4b2ed929c3b29379",
+        "created_unix": 1766707200,
+        "message": "streaming mic input",
+        "card": {
+          "licence": "mit",
+          "pipeline_tag": "automatic-speech-recognition",
+          "tags": [
+            "demo",
+            "whisper",
+            "gradio"
+          ],
+          "base_model": "whisper-small",
+          "language": [
+            "en",
+            "fr",
+            "gd"
+          ]
+        },
+        "card_markdown": "# Whisper Harbour Demo\n\nTranscribe harbour radio chatter in your browser.\n\n1. Open the space\n2. Allow microphone access\n3. Talk \u2014 text appears live\n\nRuns entirely client-side once loaded.",
+        "files": [
+          {
+            "path": "app.py",
+            "size": 9216,
+            "sha256": "f339cbe5369001171022d1266c4f269cbf4077f1b375abf519c7dd8fac56b6df",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "requirements.txt",
+            "size": 128,
+            "sha256": "2405088f2a42e0cc022561badcdea2141bc942373268c7c3d05ac12815e07084",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "README.md",
+            "size": 940,
+            "sha256": "f6d35d8ff7767c5d1f519abd1820dd14da6ff3c7f155429ea94928ee5a2892b1",
+            "chunks": [],
+            "locators": []
+          }
+        ],
+        "tree_root": "d97816506d2211ed415a8f3c13404519793f139dd6a4f1a4efd33a6ffa9f6893",
+        "signature": "8fe75b758611413c7d827bc9b7ccb4ffa32da583b7a807c54a07b7acb11cc912"
+      },
+      "updated_unix": 1766707200,
+      "signature": "b396ffe0b4eccdd3e97c41ffe64cef2b4bfae4756104015fc70eafc4e7e60bf4"
+    },
+    "5ee79ea0ee2dc19e/cod-vision-detector": {
+      "repo_id": "5ee79ea0ee2dc19e/cod-vision-detector",
+      "slug": "cod-vision-detector",
+      "owner_id": "5ee79ea0ee2dc19e",
+      "public_key": "2da571a5e82d70015ecf113187e781de3133290e9a483f2b4b2ed929c3b29379",
+      "kind": "model",
+      "card": {
+        "licence": "apache-2.0",
+        "pipeline_tag": "object-detection",
+        "tags": [
+          "vision",
+          "yolo",
+          "fisheries"
+        ],
+        "base_model": "yolov8n",
+        "language": [
+          "en"
+        ]
+      },
+      "latest_rev": "3fac07c608351ae482b8f8e8f4aee4cef8bec8ddabd8e65c1ff81d4bcd327983",
+      "manifest": {
+        "v": 1,
+        "kind": "model",
+        "repo_id": "5ee79ea0ee2dc19e/cod-vision-detector",
+        "slug": "cod-vision-detector",
+        "owner_id": "5ee79ea0ee2dc19e",
+        "public_key": "2da571a5e82d70015ecf113187e781de3133290e9a483f2b4b2ed929c3b29379",
+        "created_unix": 1764806400,
+        "message": "retrain on 2025 survey",
+        "card": {
+          "licence": "apache-2.0",
+          "pipeline_tag": "object-detection",
+          "tags": [
+            "vision",
+            "yolo",
+            "fisheries"
+          ],
+          "base_model": "yolov8n",
+          "language": [
+            "en"
+          ]
+        },
+        "card_markdown": "# Cod Vision Detector\n\nDetects and counts cod in underwater survey footage.\n\n**mAP50:** 0.87 on the held-out 2025 survey set.\n\n- Weights: `best.pt`\n- Export: `best.onnx` for edge cameras",
+        "files": [
+          {
+            "path": "best.pt",
+            "size": 6242304,
+            "sha256": "57339c677d18edeef5973b2fa834bc4800bfa6eae0ae30c5c47e1186b9ec1e9f",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "best.onnx",
+            "size": 12451840,
+            "sha256": "af05ffaea40c67157db5d174b7fa9097c10e9047b6679948eaabb3e759c968d8",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "classes.txt",
+            "size": 64,
+            "sha256": "b44a1918926cba1ce8c0bf974663f0a327a909d80a9a7d5cfbc8566a9db6016c",
+            "chunks": [],
+            "locators": []
+          },
+          {
+            "path": "README.md",
+            "size": 1540,
+            "sha256": "68fe8a5566b4a0b53eeca820f15e95dd3c8149129825aea40047a208fea8fa73",
+            "chunks": [],
+            "locators": []
+          }
+        ],
+        "tree_root": "5c72568db4e75b8759d15ff0928e49eae16518d0b88c4f92708113589711f862",
+        "signature": "4b5d633b63ad05d890f224ced9c9f5a6bee24622b3244611d785c9914b2a6c92"
+      },
+      "updated_unix": 1764806400,
+      "signature": "bdece9a23c28a6a3bafba30364fbf014883e9a5913bb77fe1871e093c48d7b7b"
+    }
+  }
+}

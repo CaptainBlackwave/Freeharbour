@@ -1,0 +1,8 @@
+[package]
+name = "freeharbour-credits"
+version = "0.1.0"
+edition = "2021"
+[dependencies]
+freeharbour-common = { path = "../common" }
+serde = { workspace = true }
+serde_json = { workspace = true }
