@@ -271,8 +271,17 @@ function renderDetail(repoId) {
     ['Message', m.message],
   ].filter(([, v]) => v).map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('');
 
+  const verdict = state.verdicts.get(l.repo_id) ?? curatorVerdict(l, []);
+  const verdictBanner = verdict.action ? `<div class="banner" role="status"><strong>${
+    verdict.action === 'hide' ? 'Hidden by a curator you follow'
+    : verdict.action === 'flag' ? 'Flagged by a curator you follow'
+    : 'Endorsed by a curator you follow'}.</strong> ${
+    verdict.reasons.map((r) => `${escapeHtml(r.curator)}: ${escapeHtml(r.action)}${r.reason ? ` — ${escapeHtml(r.reason)}` : ''}`).join(' · ')
+    } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
+
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
+    ${verdictBanner}
     <div class="detail-head">
       <span class="kind">${KIND_ICON[l.kind] ?? ''}${escapeHtml(l.kind)}</span>
       <h1>${escapeHtml(l.slug)}</h1>
@@ -404,13 +413,6 @@ function renderPublish() {
   $('browse-view').hidden = true; $('detail-view').hidden = true;
   const view = $('page-view'); view.hidden = false;
   const saved = (() => { try { return JSON.parse(storageGet('freeharbour:draft') || 'null'); } catch { return null; } })();
-  const verdict = state.verdicts.get(l.repo_id) ?? curatorVerdict(l, []);
-  const verdictBanner = verdict.action ? `<div class="banner" role="status"><strong>${
-    verdict.action === 'hide' ? 'Hidden by a curator you follow'
-    : verdict.action === 'flag' ? 'Flagged by a curator you follow'
-    : 'Endorsed by a curator you follow'}.</strong> ${
-    verdict.reasons.map((r) => `${escapeHtml(r.curator)}: ${escapeHtml(r.action)}${r.reason ? ` — ${escapeHtml(r.reason)}` : ''}`).join(' · ')
-    } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
     <div class="detail-head"><h1>Publish to Freeharbour</h1>
@@ -497,13 +499,6 @@ function renderPublish() {
 function renderSpaceDemo() {
   $('browse-view').hidden = true; $('detail-view').hidden = true;
   const view = $('page-view'); view.hidden = false;
-  const verdict = state.verdicts.get(l.repo_id) ?? curatorVerdict(l, []);
-  const verdictBanner = verdict.action ? `<div class="banner" role="status"><strong>${
-    verdict.action === 'hide' ? 'Hidden by a curator you follow'
-    : verdict.action === 'flag' ? 'Flagged by a curator you follow'
-    : 'Endorsed by a curator you follow'}.</strong> ${
-    verdict.reasons.map((r) => `${escapeHtml(r.curator)}: ${escapeHtml(r.action)}${r.reason ? ` — ${escapeHtml(r.reason)}` : ''}`).join(' · ')
-    } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
     <div class="detail-head"><span class="kind">${KIND_ICON.space}space · template</span>
