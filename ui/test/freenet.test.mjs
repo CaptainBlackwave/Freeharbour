@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {
   base58Encode, base58Decode, idBytes, encodeGetRequest, encodeDelegateMessage,
   decodeHostResponse, parseStateJson, mergeRegistryStates, resolveAddresses,
-  loadConfig, FreenetClient,
+  loadConfig, FreenetClient, FREENET_WS_URL, hasLiveConfig, registryHttpAttempts,
 } from '../src/freenet.js';
 import {
   normalizeCurator, curatorVerdict, applyCurators, selectedCurators, parseStoredSelection,
@@ -163,4 +163,40 @@ test('curator selection: default follow all, stored ids filter', () => {
   assert.deepEqual(selectedCurators(curators, []).length, 0);
   assert.equal(parseStoredSelection('nope'), null);
   assert.deepEqual(parseStoredSelection('["a", 3]'), ['a']);
+});
+
+test('regression Dec 29: WS URL asks for flatbuffers, never native bincode', () => {
+  // Live publish bug: UI sent FlatBuffers frames on an
+  // encodingProtocol=native (bincode) socket; node replied bincode,
+  // decoder failed, registry silently fell back to demo data.
+  assert.match(FREENET_WS_URL, /encodingProtocol=flatbuffers/);
+  assert.doesNotMatch(FREENET_WS_URL, /encodingProtocol=native/);
+  const c = new FreenetClient(undefined, {
+    config: { ws_url: 'ws://127.0.0.1:7509/v1/contract/command?encodingProtocol=native' },
+  });
+  assert.match(c.url, /encodingProtocol=flatbuffers/);
+});
+
+test('live config skips legacy HTTP fallbacks, seed stays last resort', () => {
+  assert.equal(hasLiveConfig({ pointer: 'x' }), true);
+  assert.equal(hasLiveConfig({}), false);
+  assert.deepEqual(registryHttpAttempts({ pointer: 'x' }), [['seed', 'seed.json']]);
+  assert.deepEqual(registryHttpAttempts({ registry_shards: { 5: 'y' } }), [['seed', 'seed.json']]);
+  assert.equal(registryHttpAttempts({}).length, 3);
+});
+
+test('fetchRegistry surfaces the real node error, never silent null', async () => {
+  class ErrWS {
+    constructor() { queueMicrotask(() => this.onopen?.()); }
+    send() { this.onmessage?.({ data: hex(NOT_FOUND).buffer }); }
+    close() { this.onclose?.(); }
+  }
+  const shardId = base58Encode(new Uint8Array(32).fill(9));
+  const client = new FreenetClient('ws://127.0.0.1:7509', {
+    WebSocketImpl: ErrWS, config: { registry_shards: { 5: shardId } },
+  });
+  assert.equal(await client.connect(), true);
+  assert.equal(await client.fetchRegistry({ registry_shards: { 5: shardId } }), null);
+  assert.match(client.lastError, /not found on node/);
+  client.close();
 });

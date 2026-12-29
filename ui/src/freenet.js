@@ -1,7 +1,12 @@
 // Freenet 1.0 node client — real read path over the node's WebSocket API.
 //
 // The node API (ws://127.0.0.1:7509 by default) speaks FlatBuffers
-// (freenet-stdlib 0.12.4 `ClientRequest` / `HostResponse`), not JSON.
+// (freenet-stdlib 0.12.4 `ClientRequest` / `HostResponse`), not JSON —
+// but ONLY when the socket asks for it: `encodingProtocol=flatbuffers`.
+// `encodingProtocol=native` is bincode (what the Rust CLI uses); sending
+// FlatBuffers frames on a native socket gets a bincode error reply the
+// decoder below cannot read, so every GET silently failed (Dec 29 2026
+// live publish: node connected, registry never loaded, demo fallback).
 // This module hand-rolls the small subset Freeharbour needs, zero
 // dependencies, so it stays gateway-CSP safe:
 //
@@ -32,7 +37,28 @@
 // so signAndPublish() reports that plainly instead of faking success.
 
 export const FREENET_WS_URL =
-  'ws://127.0.0.1:7509/v1/contract/command?encodingProtocol=native';
+  'ws://127.0.0.1:7509/v1/contract/command?encodingProtocol=flatbuffers';
+
+/** True when publish-time config pins live contracts (pointer/shards). */
+export function hasLiveConfig(config = {}) {
+  return Boolean(config.pointer || config.registry_shards
+    || config.curators || config.curator_address);
+}
+
+/**
+ * HTTP registry fallbacks to try after the node read, in order.
+ * With live config the legacy CLI-proxy probes (/registry.json, :8787)
+ * are skipped entirely: they 404/CORS-noise the console and can never
+ * be right for a published UI. Seed demo data stays as last resort.
+ */
+export function registryHttpAttempts(config = {}) {
+  if (hasLiveConfig(config)) return [['seed', 'seed.json']];
+  return [
+    ['live', '/registry.json'],
+    ['live', 'http://127.0.0.1:8787/registry.json'],
+    ['seed', 'seed.json'],
+  ];
+}
 
 // ---------- base58 (Bitcoin alphabet, as freenet-stdlib encodes ids) ----------
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
@@ -346,13 +372,16 @@ export async function loadConfig(fetchFn = globalThis.fetch, urls = ['freeharbou
 // ---------- client ----------
 export class FreenetClient {
   constructor(url = FREENET_WS_URL, { WebSocketImpl = globalThis.WebSocket, config = {} } = {}) {
-    this.url = config.ws_url || url;
+    // This client speaks FlatBuffers; a config ws_url asking for the
+    // bincode "native" protocol would break every request (see header).
+    this.url = (config.ws_url || url).replace('encodingProtocol=native', 'encodingProtocol=flatbuffers');
     this.config = config;
     this.WebSocketImpl = WebSocketImpl;
     this.ws = null;
     this.connected = false;
     this.listeners = new Set();
     this.waiters = []; // {match(decoded)->bool, resolve, timer}
+    this.lastError = null; // last GET/registry failure, for the UI banner
   }
 
   onStatus(fn) { this.listeners.add(fn); return () => this.listeners.delete(fn); }
@@ -412,15 +441,32 @@ export class FreenetClient {
     });
   }
 
-  /** GET one contract's state. Returns parsed JSON, or null (missing/offline/error). */
+  /**
+   * GET one contract's state. Returns parsed JSON, or null
+   * (missing/offline/error) with the reason in this.lastError — never
+   * fail silently; the banner shows it.
+   */
   async getContractState(instanceId, timeoutMs = 8000) {
     let frame;
-    try { frame = encodeGetRequest(instanceId); } catch { return null; }
+    try { frame = encodeGetRequest(instanceId); } catch (e) {
+      this.lastError = `bad contract id ${instanceId}: ${e.message ?? e}`;
+      return null;
+    }
     const want = base58Encode(idBytes(instanceId));
     const res = await this.#request(frame,
       (d) => d.type === 'notfound' || d.type === 'error' || (d.type === 'get' && (d.key === want || d.key === null)),
       timeoutMs);
-    return res.type === 'get' ? parseStateJson(res.state) : null;
+    if (res.type === 'get') {
+      const parsed = parseStateJson(res.state);
+      if (parsed === null && res.state?.length) {
+        this.lastError = `contract ${instanceId} state was not JSON (${res.state.length} bytes)`;
+      }
+      return parsed;
+    }
+    this.lastError = res.type === 'notfound'
+      ? `contract ${instanceId} not found on node`
+      : `GET ${instanceId}: ${res.message ?? res.type}`;
+    return null;
   }
 
   /** Registry shard state by shard number, via resolved addresses. */
@@ -436,18 +482,32 @@ export class FreenetClient {
    * addresses exist or the node yields nothing.
    */
   async fetchRegistry(config = this.config) {
-    if (!this.connected) return null;
+    if (!this.connected) { this.lastError = 'node offline'; return null; }
+    this.lastError = null;
+    const errors = [];
     let pointerState = null;
-    if (config.pointer) pointerState = await this.getContractState(config.pointer);
+    if (config.pointer) {
+      pointerState = await this.getContractState(config.pointer);
+      if (!pointerState && this.lastError) errors.push(`pointer: ${this.lastError}`);
+    }
     const addresses = resolveAddresses(config, pointerState);
     const shardIds = Object.values(addresses.shards).filter(Boolean);
-    if (!shardIds.length) return null;
+    if (!shardIds.length) {
+      this.lastError = errors.join(' · ')
+        || 'config has no registry shard addresses (pointer unreadable?)';
+      return null;
+    }
     const states = [];
     for (const id of shardIds) {
       const st = await this.getContractState(id);
       if (st) states.push(st);
+      else if (this.lastError) errors.push(this.lastError);
     }
-    if (!states.length) return null;
+    if (!states.length) {
+      this.lastError = errors.join(' · ') || 'no registry shards answered';
+      return null;
+    }
+    this.lastError = null;
     return { registry: mergeRegistryStates(states), addresses };
   }
 

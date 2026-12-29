@@ -3,7 +3,7 @@ import {
   listingsFromRegistry, filterListings, facetValues, downloadUrl, blobUrl,
   shortHash, pullCommand,
 } from './lib.js';
-import { FreenetClient, loadConfig } from './freenet.js';
+import { FreenetClient, loadConfig, hasLiveConfig, registryHttpAttempts } from './freenet.js';
 import {
   CURATOR_STORAGE_KEY, normalizeCurator, applyCurators, selectedCurators,
   parseStoredSelection, curatorVerdict,
@@ -20,7 +20,7 @@ import { predictSentiment, DEMO_EXAMPLES, MODEL_INFO, SPACE_TEMPLATE } from './s
 
 const $ = (id) => document.getElementById(id);
 const state = {
-  listings: [], allListings: [], source: 'loading',
+  listings: [], allListings: [], source: 'loading', loadError: null,
   curators: [], verdicts: new Map(), hiddenCount: 0,
   filters: { query: '', kind: 'all', licence: 'all', pipeline: 'all', sort: 'recent' },
 };
@@ -39,6 +39,7 @@ function saveSocial() {
   storageSet(SOCIAL_STORAGE_KEY, serializeSocial(social));
 }
 async function syncSocial(repoId) {
+  if (hasLiveConfig(config)) return false; // published UI: no legacy CLI proxy
   for (const base of ['', 'http://127.0.0.1:8787']) {
     try {
       const remote = await fetchJson(`${base}/api/social/${encodeURIComponent(repoId)}`, 2500);
@@ -50,6 +51,7 @@ async function syncSocial(repoId) {
   return false;
 }
 async function postSocial(repoId, payload) {
+  if (hasLiveConfig(config)) return false;
   for (const base of ['', 'http://127.0.0.1:8787']) {
     try {
       const res = await fetch(`${base}/api/social/${encodeURIComponent(repoId)}`, {
@@ -81,16 +83,18 @@ async function fetchJson(url, timeoutMs = 4000) {
 /**
  * Registry sources, in order:
  * 1. Freenet node (WebSocket): pointer config -> registry shards -> merged.
- * 2. HTTP /registry.json (same origin CLI/gateway, then CLI on :8787).
- * 3. Bundled seed.json demo data.
- * Curator states come from the node when connected, else curators.json.
+ * 2. HTTP /registry.json (same origin CLI/gateway, then CLI on :8787) —
+ *    only with NO live config; a published UI skips these legacy probes.
+ * 3. Bundled seed.json demo data (banner carries the real node error).
+ * Curator states come from the node when connected, else curators.json
+ * (also skipped with live config).
  */
 async function loadRegistry() {
   config = await loadConfig();
   freenet = new FreenetClient(undefined, { config });
   wireNodeStatus();
   const errors = [];
-  if (config.pointer || config.registry_shards || config.curators || config.curator_address) {
+  if (hasLiveConfig(config)) {
     try {
       if (await freenet.connect()) {
         const found = await freenet.fetchRegistry(config);
@@ -99,22 +103,19 @@ async function loadRegistry() {
           const curators = (await freenet.fetchCurators(found.addresses)).map(normalizeCurator);
           return { listings, source: 'freenet', curators };
         }
-        errors.push('freenet: no registry shards answered');
+        errors.push(`freenet: ${freenet.lastError ?? 'no registry shards answered'}`);
       } else errors.push('freenet: node offline');
     } catch (e) { errors.push(`freenet: ${e.message ?? e}`); }
   } else {
     freenet.connect().catch(() => {}); // status probe only, never blocks
   }
-  const attempts = [
-    ['live', '/registry.json'],
-    ['live', 'http://127.0.0.1:8787/registry.json'],
-    ['seed', 'seed.json'],
-  ];
+  const attempts = registryHttpAttempts(config);
   for (const [source, url] of attempts) {
     try {
       const listings = listingsFromRegistry(await fetchJson(url));
       if (listings.length || source === 'seed') {
-        return { listings, source, curators: await loadCuratorsHttp() };
+        return { listings, source, curators: await loadCuratorsHttp(),
+                 error: errors.length ? errors.join(' · ') : null };
       }
       errors.push(`${url}: empty registry`);
     } catch (e) { errors.push(String(e.message ?? e)); }
@@ -123,6 +124,9 @@ async function loadRegistry() {
 }
 
 async function loadCuratorsHttp() {
+  if (hasLiveConfig(config)) {
+    return (config.curators ?? []).map((c) => normalizeCurator({ ...c, state: null }));
+  }
   for (const url of ['curators.json', '/curators.json']) {
     try {
       const data = await fetchJson(url, 2500);
@@ -222,7 +226,9 @@ function showBanner() {
   const b = $('source-banner');
   if (state.source === 'seed') {
     b.hidden = false; b.className = 'banner';
-    b.textContent = 'Demo data — no registry reachable at /registry.json or the CLI on port 8787, so you are browsing the bundled seed listings.';
+    b.textContent = state.loadError
+      ? `Demo data — live registry failed: ${state.loadError}. Showing bundled seed listings.`
+      : 'Demo data — no registry reachable at /registry.json or the CLI on port 8787, so you are browsing the bundled seed listings.';
   } else if (state.source === 'freenet') {
     b.hidden = false; b.className = 'banner live';
     b.textContent = 'Live registry loaded from your Freenet node (pointer → registry shards).';
@@ -553,14 +559,15 @@ async function init() {
   $('grid').innerHTML = '<div class="skeleton"></div>'.repeat(6);
   renderBrowse();
   try {
-    const { listings, source, curators } = await loadRegistry();
+    const { listings, source, curators, error } = await loadRegistry();
     state.allListings = listings; state.source = source; state.curators = curators ?? [];
+    state.loadError = error ?? null;
     applyCuratorSelection();
     $('error').hidden = true;
   } catch (e) {
     state.source = 'error'; state.listings = []; state.allListings = [];
     $('error').hidden = false;
-    $('error-detail').textContent = `Tried /registry.json, the CLI on port 8787, and seed.json. ${e.message ?? e}`;
+    $('error-detail').textContent = `Registry load failed. ${e.message ?? e}`;
   }
   showBanner(); fillFacets(); route();
 }
