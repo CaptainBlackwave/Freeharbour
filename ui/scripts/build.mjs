@@ -9,7 +9,7 @@ import { join } from 'node:path';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
 const FILES = ['index.html', 'styles.css', 'seed.json', 'src/app.js', 'src/lib.js', 'src/freenet.js',
-  'src/publish.js', 'src/social.js', 'src/dataset.js', 'src/space-demo.js'];
+  'src/publish.js', 'src/social.js', 'src/curator.js', 'src/dataset.js', 'src/space-demo.js'];
 
 for (const f of FILES) {
   const text = await readFile(join(root, f), 'utf8');

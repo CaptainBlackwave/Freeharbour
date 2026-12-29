@@ -1,5 +1,22 @@
 # Freeharbour architecture gap audit
 
+## Status update — v0.4 gap-fix pass, Dec 29, 2026
+Fixed/proven: G-1 CLI network client (local-node e2e) + UI read path,
+G-3 pointer+drill (v0.3, drill re-run PASS), G-4 delegate gating,
+G-5 publish script completion, G-7 import hardening, G-8 blocklist/
+tombstones + UI curator enforcement, G-9 trim-to-cap, G-10 PoW,
+G-11 signed tombstones, G-12 key export/import, G-13 push--seed/pull
+--reseed, G-14 shard_version+slim listing, G-15 CI jobs (local only,
+ci.yml needs GitHub landing), G-17 sig versioning, G-19 multi-curator
+UI (partial), G-21 docs honesty, G-22 licence-required/token/counter-LWW.
+Partial: G-6 catalogue pinned+batch import, weights not seeded, Whisper
+4 skipped; G-18 Spaces spike documented, no inference; G-19 profiles.
+Still open: G-2 live publish+second peer (operator), G-8 gateway/abuse
+duties before any public gateway, G-16 handles/domain/Atlas (operator/
+spending), G-20 credits contract+verifier, ML-DSA implementation,
+torrent download client, in-browser publish signing.
+Original audit below preserved as written.
+
 Audit of commit `6fea7db` (v0.2, Dec 28, 2026) against
 `docs/ARCHITECTURE.md`, `docs/LIVE-PUBLISH.md`, `docs/MODERATION.md`,
 `docs/TOKEN.md`, `docs/LAUNCH.md`, `DELIVERY.md`, the Dec 28 full plan, and

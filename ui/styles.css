@@ -135,3 +135,8 @@ footer{border-top:1px solid var(--border);color:var(--muted);text-align:center;p
 .prob-bar{background:#04101c;border:1px solid var(--border);border-radius:999px;height:16px;overflow:hidden}
 .prob-bar span{display:block;height:100%;background:linear-gradient(90deg,var(--accent2),var(--accent));transition:width .2s}
 @media(prefers-reduced-motion:reduce){.prob-bar span{transition:none}}
+
+.badge.endorse{color:#bbf7d0;border-color:#14532d}
+.badge.flag{color:#fde68a;border-color:#6b5510}
+.curator-bar{margin:14px 0 0;display:flex;gap:14px;flex-wrap:wrap;align-items:center;font-size:.9rem}
+.curator-toggle{display:inline-flex;gap:6px;align-items:center;cursor:pointer}

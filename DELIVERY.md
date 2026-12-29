@@ -160,3 +160,37 @@ No public announcements made.
   talks to Freenet contracts yet, delegate ungated, seed catalogue not
   seeded, state-cap overflow wipe) + docs/OPERATOR.md plain-English manual.
 - Tests: 65 Rust + UI suite green.
+
+## v0.4 — gap-fix pass, Dec 29, 2026
+
+Christian directed "Get those gaps fixed in Freeharbour" after the v0.3
+audit (docs/GAPS.md). Fixed and proven in this pass:
+- Contract safety: deterministic trim-to-cap (no overflow wipe), signed
+  tombstones (repo/curator/social), curator hash blocklist + feature/remove
+  verdicts, PoW on registry listings (16 bits) and social posts (14 bits),
+  shard_version param, 16KiB registry card cap, sig_version/identity
+  versioning, counter-first LWW. fdev verify-merge clean on all 7 contracts.
+- CLI network client: push/search/pull --network against a local Freenet
+  node, proven end-to-end (push --seed --network, fresh-home search, pull
+  via iroh + reseed, sha256 verified). Key export/import (encrypted).
+  Push requires explicit licence. serve-registry token/origin gated.
+- HF import hardened: pinned revisions, LICENSE checked, unhashed files
+  fail loudly, owner in slug. Seed catalogue: all 37 revisions pinned,
+  batch import command (licence-verified only, 4 Whisper skipped/flagged);
+  weights NOT downloaded — metadata/listings only.
+- Transport loop: push --seed adds iroh+magnet locators, pull --reseed.
+- Delegate gated: origin allowlist + user confirmation for sign/export/
+  import/remove; foreign origins denied everything.
+- UI read path un-stubbed: pointer → shards → merge over node WebSocket,
+  curator hide/endorse enforcement, multi-curator toggle. In-browser
+  publish honestly disabled (use CLI).
+- CI: delegate build, publish dry-run, verify-merge jobs added locally
+  (ci.yml cannot be pushed via push-files; land via GitHub directly).
+- Docs/launch drafts honesty pass.
+
+Tests: cargo test --workspace 93 passed (1 ignored network test, run
+manually against local node: pass), UI 24/24, upgrade drill PASS.
+Still open (see docs/GAPS.md status update): live publish + second seed
+peer (Christian's PC/server), handles/domain/Atlas, public gateway +
+abuse duties, credits contract/verifier, Spaces inference, ML-DSA,
+torrent download client, seed weights seeding, in-browser publish.

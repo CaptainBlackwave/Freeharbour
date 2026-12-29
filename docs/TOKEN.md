@@ -7,15 +7,24 @@ the people who do that work.
 This is a design document, not legal advice, and not an offer to sell
 anything. Nothing here is for sale.
 
+**Status (Dec 29, 2026):** HARBOUR is a tested ledger crate
+(`credits/`) and nothing more. There is no credits contract, no
+verifier service, no availability sampling, and no way for anyone to
+earn or spend credits today. Everything below is the design intent for
+when that loop exists. Launch copy must not say seeders earn credits
+until they actually can.
+
 ## Earned first, not sold
 
 - **No ICO. No presale. No fundraising sale.** The credit launches only
   when the utility is live.
-- **Earned at launch.** Seeders and pinners earn HARBOUR for verified
-  storage and bandwidth actually served. Publishers and curators earn it
-  for catalogue work: importing, checking licences, maintaining lists.
+- **Earned, when it launches.** Seeders and pinners would earn HARBOUR
+  for verified storage and bandwidth actually served. Publishers and
+  curators would earn it for catalogue work: importing, checking
+  licences, maintaining lists. None of this is live yet.
 - **Spent on real things.** Pinning and seeding fees, gateway Pro,
-  featured listings, inference routing, model and dataset bounties.
+  featured listings, inference routing, model and dataset bounties —
+  all future spend paths, none implemented.
 - **No profit marketing.** No price talk, no listing promises, no yield
   language from the project. Ever.
 - Fair distribution. Capped team allocation with long vesting. Published
@@ -41,7 +50,9 @@ design.
 
 ## Implementation path
 
-V1 is signed credits inside Freenet contracts. Fast, no chain fees, no
+The plan for v1 is signed credits inside Freenet contracts. That
+contract does not exist yet; `credits/` is the pure ledger logic it
+would wrap. Fast, no chain fees, no
 bridge to secure. Balances and transfers are signed records with the same
 merge discipline as every other contract.
 

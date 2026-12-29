@@ -1,18 +1,26 @@
 //! Freeharbour registry-shard contract (Freenet 1.0, freenet-stdlib 0.12.4).
 //!
-//! Discovery is sharded: 256 instances, parameters carry the shard byte and
-//! a listing belongs to shard `RegistryState::shard_of(repo_id)`. State is a
-//! [`RegistryState`] (serde_json bytes) of signed [`Listing`] records, each
-//! embedding its signed manifest. Merge is union; per repo the record with
-//! the highest `(updated_unix, latest_rev, signature, hash)` wins, which is
-//! associative/commutative/idempotent. Empty state bytes are the
-//! uninitialized state and validate as Valid. State is capped well under
-//! the 4 MiB guidance; a full shard is a signal to re-shard, not to grow.
+//! Discovery is sharded: 256 instances, parameters carry the shard byte,
+//! a `shard_version` (scheme version, default 1) and the proof-of-work
+//! difficulty listings must meet; a listing belongs to shard
+//! `RegistryState::shard_of(repo_id)`. State is a [`RegistryState`]
+//! (serde_json bytes) of signed, PoW-stamped [`Listing`] records, each
+//! embedding its signed manifest with a slimmed card cap (full card lives
+//! in the repo contract). Merge is union; per repo the record with the
+//! highest `(seq, updated_unix, latest_rev, signature, hash)` wins
+//! (counter-first, so future timestamps cannot pin a listing), then the
+//! merged state is deterministically trimmed to the size cap — oldest /
+//! lowest-seq listings evicted first — so a merge can never produce
+//! over-cap state that would sanitize to empty (G-9). Empty state bytes
+//! are the uninitialized state and validate as Valid.
 //!
 //! Pure byte-level core first (unit-tested natively), thin `#[contract]`
 //! wrapper at the bottom.
 
-use freeharbour_common::{canonical, sha256_hex, Listing, RegistryState};
+use freeharbour_common::{
+    listing_merge_key, sha256_hex, Listing, RegistryState, DEFAULT_REGISTRY_POW_BITS,
+    MAX_POW_BITS,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -21,24 +29,50 @@ use freenet_stdlib::prelude::*;
 
 /// Hard cap on serialized state (guidance: well under 4 MiB per instance).
 pub const MAX_STATE_BYTES: usize = 3 * 1024 * 1024;
-pub const MAX_CARD_MARKDOWN_BYTES: usize = 64 * 1024;
-pub const MAX_FILES_PER_MANIFEST: usize = 4096;
+/// Merge inputs larger than the cap are still decoded (up to this bound)
+/// and trimmed, instead of sanitizing to empty and wiping the shard.
+pub const MAX_MERGE_INPUT_BYTES: usize = 4 * MAX_STATE_BYTES;
+/// Slim listing (G-14): registry cards are excerpts; the repo contract
+/// holds the full card (64 KiB cap there).
+pub const MAX_CARD_MARKDOWN_BYTES: usize = 16 * 1024;
+pub const MAX_FILES_PER_MANIFEST: usize = 1024;
+/// A single listing may not approach the shard cap on its own.
+pub const MAX_LISTING_BYTES: usize = 256 * 1024;
+pub const SHARD_VERSION: u32 = 1;
 
 /// Contract parameters: which of the 256 registry shards this instance is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RegistryParams {
     pub shard: u8,
+    /// Shard-scheme version; old params JSON without it means v1.
+    #[serde(default = "default_shard_version")]
+    pub shard_version: u32,
+    /// Proof-of-work difficulty (leading zero bits) listings must meet.
+    /// Part of the params, so raising it is a deliberate re-key, and a
+    /// zero-difficulty instance is a different instance clients won't pin.
+    #[serde(default = "freeharbour_common::default_registry_pow_bits")]
+    pub pow_bits: u32,
 }
 
+fn default_shard_version() -> u32 { SHARD_VERSION }
+
 impl RegistryParams {
+    pub fn new(shard: u8) -> Self {
+        RegistryParams { shard, shard_version: SHARD_VERSION, pow_bits: DEFAULT_REGISTRY_POW_BITS }
+    }
     pub fn for_repo(repo_id: &str) -> Self {
-        RegistryParams { shard: RegistryState::shard_of(repo_id) }
+        Self::new(RegistryState::shard_of(repo_id))
+    }
+    pub fn with_pow_bits(mut self, pow_bits: u32) -> Self {
+        self.pow_bits = pow_bits;
+        self
     }
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("serializable")
     }
     fn parse(bytes: &[u8]) -> Option<Self> {
-        serde_json::from_slice(bytes).ok()
+        let p: RegistryParams = serde_json::from_slice(bytes).ok()?;
+        (p.shard_version == SHARD_VERSION && p.pow_bits <= MAX_POW_BITS).then_some(p)
     }
 }
 
@@ -46,6 +80,8 @@ impl RegistryParams {
 /// which listings it is missing or holds stale copies of.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListingSummary {
+    #[serde(default)]
+    pub seq: u64,
     pub updated_unix: u64,
     pub latest_rev: String,
     pub signature: String,
@@ -62,18 +98,9 @@ pub fn encode_state(state: &RegistryState) -> Vec<u8> {
     serde_json::to_vec(state).expect("serializable")
 }
 
-fn merge_key(l: &Listing) -> (u64, String, String, String) {
-    (
-        l.updated_unix,
-        l.latest_rev.clone(),
-        l.signature.clone(),
-        sha256_hex(&canonical(l)),
-    )
-}
-
 fn summary_of(l: &Listing) -> ListingSummary {
-    let (updated_unix, latest_rev, signature, hash) = merge_key(l);
-    ListingSummary { updated_unix, latest_rev, signature, hash }
+    let (seq, updated_unix, latest_rev, signature, hash) = listing_merge_key(l);
+    ListingSummary { seq, updated_unix, latest_rev, signature, hash }
 }
 
 /// A listing is well-formed iff every field is signature-covered and
@@ -81,7 +108,7 @@ fn summary_of(l: &Listing) -> ListingSummary {
 /// owner, key, slug, kind and card; `latest_rev` is the manifest's rev id;
 /// `owner_id` is derived from the public key (no claiming another owner);
 /// sizes are capped.
-fn listing_valid(key: &str, l: &Listing) -> bool {
+fn listing_valid(params: &RegistryParams, key: &str, l: &Listing) -> bool {
     let m = &l.manifest;
     key == l.repo_id
         && !l.slug.is_empty()
@@ -99,11 +126,23 @@ fn listing_valid(key: &str, l: &Listing) -> bool {
         && m.card_markdown.len() <= MAX_CARD_MARKDOWN_BYTES
         && m.files.len() <= MAX_FILES_PER_MANIFEST
         && m.files.iter().all(|f| !f.path.is_empty() && is_hex64(&f.sha256))
+        && freeharbour_common::canonical(l).len() <= MAX_LISTING_BYTES
+        && l.verify_pow(params.pow_bits)
         && l.verify() // manifest signature + tree root + listing signature
 }
 
 fn decode(state: &[u8]) -> Option<RegistryState> {
-    if state.len() > MAX_STATE_BYTES {
+    decode_capped(state, MAX_STATE_BYTES)
+}
+
+/// Decode for merging: oversized inputs are salvaged and trimmed by the
+/// caller rather than treated as empty (G-9).
+fn decode_for_merge(state: &[u8]) -> Option<RegistryState> {
+    decode_capped(state, MAX_MERGE_INPUT_BYTES)
+}
+
+fn decode_capped(state: &[u8], cap: usize) -> Option<RegistryState> {
+    if state.len() > cap {
         return None;
     }
     if state.is_empty() {
@@ -116,9 +155,9 @@ fn decode(state: &[u8]) -> Option<RegistryState> {
 /// on sanitized states only, so a tampered record can never propagate.
 fn sanitize(params: &RegistryParams, state: &[u8]) -> RegistryState {
     let mut out = RegistryState::default();
-    if let Some(s) = decode(state) {
+    if let Some(s) = decode_for_merge(state) {
         for (k, l) in s.listings {
-            if RegistryState::shard_of(&k) == params.shard && listing_valid(&k, &l) {
+            if RegistryState::shard_of(&k) == params.shard && listing_valid(params, &k, &l) {
                 out.listings.insert(k, l);
             }
         }
@@ -133,7 +172,7 @@ pub fn validate_state_bytes(params: &[u8], state: &[u8]) -> bool {
     }
     match decode(state) {
         Some(s) => s.listings.iter().all(|(k, l)| {
-            RegistryState::shard_of(k) == params.shard && listing_valid(k, l)
+            RegistryState::shard_of(k) == params.shard && listing_valid(&params, k, l)
         }),
         None => false,
     }
@@ -142,16 +181,18 @@ pub fn validate_state_bytes(params: &[u8], state: &[u8]) -> bool {
 /// Merge `delta` (a partial or full [`RegistryState`], or empty) into
 /// `state`. Invalid/wrong-shard listings are dropped from both sides.
 pub fn update_state_bytes(params: &[u8], state: &[u8], delta: &[u8]) -> Vec<u8> {
+    update_state_bytes_capped(params, state, delta, MAX_STATE_BYTES)
+}
+
+/// Cap-parameterized core so trim behaviour is testable at small caps
+/// without minting megabytes of signed listings.
+fn update_state_bytes_capped(params: &[u8], state: &[u8], delta: &[u8], cap: usize) -> Vec<u8> {
     let Some(params) = RegistryParams::parse(params) else { return Vec::new() };
     let mut merged = sanitize(&params, state);
-    for (k, l) in sanitize(&params, delta).listings {
-        match merged.listings.get(&k) {
-            Some(cur) if merge_key(cur) >= merge_key(&l) => {}
-            _ => {
-                merged.listings.insert(k, l);
-            }
-        }
-    }
+    merged.merge(sanitize(&params, delta));
+    // G-9: never emit over-cap state (it would sanitize to empty next
+    // update and wipe the shard). Evict oldest/lowest-seq first.
+    merged.trim_to_cap(cap);
     if merged.listings.is_empty() {
         Vec::new()
     } else {
@@ -159,10 +200,18 @@ pub fn update_state_bytes(params: &[u8], state: &[u8], delta: &[u8]) -> Vec<u8> 
     }
 }
 
+/// Sanitized state trimmed to the cap: the state this contract would
+/// actually store, so summaries/deltas never advertise evicted listings.
+fn trimmed(params: &RegistryParams, state: &[u8]) -> RegistryState {
+    let mut s = sanitize(params, state);
+    s.trim_to_cap(MAX_STATE_BYTES);
+    s
+}
+
 pub fn summarize_state_bytes(params: &[u8], state: &[u8]) -> Vec<u8> {
     let summary = match RegistryParams::parse(params) {
         Some(params) => RegistrySummary {
-            listings: sanitize(&params, state)
+            listings: trimmed(&params, state)
                 .listings
                 .iter()
                 .map(|(k, l)| (k.clone(), summary_of(l)))
@@ -179,12 +228,12 @@ pub fn get_state_delta_bytes(params: &[u8], state: &[u8], summary: &[u8]) -> Vec
     let Some(params) = RegistryParams::parse(params) else { return Vec::new() };
     let peer: RegistrySummary = serde_json::from_slice(summary).unwrap_or_default();
     let mut delta = RegistryState::default();
-    for (k, l) in sanitize(&params, state).listings {
+    for (k, l) in trimmed(&params, state).listings {
         let needed = match peer.listings.get(&k) {
             None => true,
             Some(p) => {
-                merge_key(&l)
-                    > (p.updated_unix, p.latest_rev.clone(), p.signature.clone(), p.hash.clone())
+                listing_merge_key(&l)
+                    > (p.seq, p.updated_unix, p.latest_rev.clone(), p.signature.clone(), p.hash.clone())
             }
         };
         if needed {
@@ -327,6 +376,7 @@ mod tests {
             card_markdown: "# Tiny".into(),
             tree_root: Manifest::compute_tree_root(&files),
             files,
+            sig_version: freeharbour_common::SIG_VERSION,
             signature: String::new(),
         };
         m.sign_with(id);
@@ -340,9 +390,12 @@ mod tests {
             latest_rev: m.rev_id(),
             manifest: m,
             updated_unix,
+            seq: updated_unix,
+            pow: None,
+            sig_version: freeharbour_common::SIG_VERSION,
             signature: String::new(),
         };
-        l.sign_with(id);
+        l.sign_with_pow(id, 8); // test difficulty; pair params match
         l
     }
 
@@ -358,10 +411,12 @@ mod tests {
     fn same_shard_pair(id: &Identity) -> (Listing, Listing, Vec<u8>) {
         let a = listing(id, "alpha", 10);
         let shard = RegistryState::shard_of(&a.repo_id);
+        // Search by repo_id string first: signing+PoW per candidate is slow.
         for i in 0..10000 {
-            let b = listing(id, &format!("beta-{i}"), 10);
-            if RegistryState::shard_of(&b.repo_id) == shard {
-                return (a, b, RegistryParams { shard }.to_bytes());
+            let slug = format!("beta-{i}");
+            if RegistryState::shard_of(&format!("{}/{slug}", id.owner_id)) == shard {
+                let b = listing(id, &slug, 10);
+                return (a, b, RegistryParams::new(shard).with_pow_bits(8).to_bytes());
             }
         }
         panic!("no same-shard slug found");
@@ -414,7 +469,7 @@ mod tests {
         assert!(!validate_state_bytes(&params, &state_of(vec![unsigned])));
 
         // A valid listing in the wrong shard instance is invalid there.
-        let wrong = RegistryParams { shard: RegistryState::shard_of(&a.repo_id) ^ 0xff }.to_bytes();
+        let wrong = RegistryParams::new(RegistryState::shard_of(&a.repo_id) ^ 0xff).to_bytes();
         assert!(!validate_state_bytes(&wrong, &good));
         assert!(update_state_bytes(&wrong, b"", &good).is_empty());
 
@@ -444,4 +499,105 @@ mod tests {
         let delta = get_state_delta_bytes(&params, &ours, &summarize_state_bytes(&params, b""));
         assert_eq!(update_state_bytes(&params, b"", &delta), ours);
     }
+
+    #[test]
+    fn pow_required_and_params_versioning() {
+        let id = Identity::generate();
+        let (a, _b, params) = same_shard_pair(&id);
+        // Old params JSON (shard only) parses as v1 + default difficulty.
+        let shard = RegistryState::shard_of(&a.repo_id);
+        let legacy_params = format!("{{\"shard\":{shard}}}").into_bytes();
+        // Legacy params mean default difficulty: needs a default stamp.
+        let mut default_stamped = a.clone();
+        default_stamped.pow = None;
+        default_stamped.sign_with(&id);
+        assert!(validate_state_bytes(&legacy_params, &state_of(vec![default_stamped])));
+        // Unknown shard version is rejected, not silently reinterpreted.
+        let v2 = format!("{{\"shard\":{shard},\"shard_version\":2}}").into_bytes();
+        assert!(!validate_state_bytes(&v2, b""));
+        // No PoW stamp: invalid at default difficulty, valid at pow_bits=0.
+        let mut unstamped = a.clone();
+        unstamped.pow = None;
+        unstamped.signature = String::new();
+        // Re-sign without minting: sign the unsigned bytes directly.
+        unstamped.signature = id.sign(&unstamped.unsigned_bytes());
+        assert!(unstamped.verify());
+        assert!(!validate_state_bytes(&params, &state_of(vec![unstamped.clone()])));
+        let zero = RegistryParams::new(shard).with_pow_bits(0).to_bytes();
+        assert!(validate_state_bytes(&zero, &state_of(vec![unstamped])));
+        // Tampered nonce fails.
+        let mut bad = a.clone();
+        bad.pow.as_mut().unwrap().nonce += 1;
+        bad.signature = id.sign(&bad.unsigned_bytes());
+        assert!(!validate_state_bytes(&params, &state_of(vec![bad])));
+    }
+
+    #[test]
+    fn seq_wins_over_future_timestamp() {
+        let id = Identity::generate();
+        let mut future = listing(&id, "alpha", 10);
+        future.seq = 1;
+        future.updated_unix = u64::MAX / 2;
+        future.pow = None;
+        future.sign_with(&id);
+        let mut honest = listing(&id, "alpha", 20);
+        honest.seq = 2;
+        honest.updated_unix = 20;
+        honest.pow = None;
+        honest.sign_with(&id);
+        let params = RegistryParams::for_repo(&future.repo_id).to_bytes();
+        let sf = state_of(vec![future]);
+        let sh = state_of(vec![honest]);
+        assert_eq!(update_state_bytes(&params, &sf, &sh), sh);
+        assert_eq!(update_state_bytes(&params, &sh, &sf), sh);
+    }
+
+    #[test]
+    fn merge_trims_to_cap_instead_of_wiping() {
+        // G-9 regression at a small cap (same code path as MAX_STATE_BYTES):
+        // max-card listings overflow, merge trims instead of wiping.
+        // pow_bits=0 instance keeps the test fast; trim logic is identical.
+        let id = Identity::generate();
+        let shard = RegistryState::shard_of(&format!("{}/r0", id.owner_id));
+        let params = RegistryParams::new(shard).with_pow_bits(0).to_bytes();
+        let mut listings = Vec::new();
+        let mut i = 0u64;
+        while listings.len() < 12 {
+            let slug = format!("r{i}");
+            i += 1;
+            if RegistryState::shard_of(&format!("{}/{slug}", id.owner_id)) != shard {
+                continue;
+            }
+            let mut l = listing(&id, &slug, listings.len() as u64 + 1);
+            l.manifest.card_markdown = "x".repeat(MAX_CARD_MARKDOWN_BYTES);
+            l.manifest.sign_with(&id);
+            l.latest_rev = l.manifest.rev_id();
+            l.card = l.manifest.card.clone();
+            l.pow = None;
+            l.sign_with_pow(&id, 0);
+            listings.push(l);
+        }
+        let cap = 100 * 1024;
+        let (half_a, half_b) = listings.split_at(6);
+        let sa = state_of(half_a.to_vec());
+        let sb = state_of(half_b.to_vec());
+        assert!(sa.len() + sb.len() > cap);
+        let ab = update_state_bytes_capped(&params, &sa, &sb, cap);
+        let ba = update_state_bytes_capped(&params, &sb, &sa, cap);
+        assert_eq!(ab, ba); // commutative even when trimming
+        assert!(!ab.is_empty() && ab.len() <= cap);
+        assert!(validate_state_bytes(&params, &ab));
+        assert_eq!(update_state_bytes_capped(&params, &ab, &ab, cap), ab); // idempotent
+        let merged: RegistryState = serde_json::from_slice(&ab).unwrap();
+        assert!(merged.listings.len() < 12);
+        assert!(merged.listings.values().all(|l| l.seq > 1)); // oldest evicted
+        assert!(merged.listings.values().any(|l| l.seq == 12)); // newest kept
+        // An over-cap delta is salvaged+trimmed, not sanitized to empty.
+        let big_delta = state_of(listings);
+        assert!(big_delta.len() > cap);
+        let salvaged = update_state_bytes_capped(&params, b"", &big_delta, cap);
+        assert!(!salvaged.is_empty() && salvaged.len() <= cap);
+        assert!(validate_state_bytes(&params, &salvaged));
+    }
+
 }

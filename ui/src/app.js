@@ -3,7 +3,11 @@ import {
   listingsFromRegistry, filterListings, facetValues, downloadUrl, blobUrl,
   shortHash, pullCommand,
 } from './lib.js';
-import { FreenetClient } from './freenet.js';
+import { FreenetClient, loadConfig } from './freenet.js';
+import {
+  CURATOR_STORAGE_KEY, normalizeCurator, applyCurators, selectedCurators,
+  parseStoredSelection, curatorVerdict,
+} from './curator.js';
 import {
   validatePublishDraft, buildPublishPayload, attemptPublish, publishCliCommand,
 } from './publish.js';
@@ -15,7 +19,13 @@ import { isPreviewableFile, parseDatasetPreview, renderPreviewTable } from './da
 import { predictSentiment, DEMO_EXAMPLES, MODEL_INFO, SPACE_TEMPLATE } from './space-demo.js';
 
 const $ = (id) => document.getElementById(id);
-const state = { listings: [], source: 'loading', filters: { query: '', kind: 'all', licence: 'all', pipeline: 'all', sort: 'recent' } };
+const state = {
+  listings: [], allListings: [], source: 'loading',
+  curators: [], verdicts: new Map(), hiddenCount: 0,
+  filters: { query: '', kind: 'all', licence: 'all', pipeline: 'all', sort: 'recent' },
+};
+let freenet = new FreenetClient();
+let config = {};
 
 // Discussions/likes: localStorage first (works offline/on seed data), merged
 // with the registry proxy (/api/social/<repo_id>) whenever it answers.
@@ -63,25 +73,105 @@ async function fetchJson(url, timeoutMs = 4000) {
   } finally { clearTimeout(t); }
 }
 
-/** Registry sources, in order: same origin (CLI/gateway), CLI on :8787, seed demo data. */
+/**
+ * Registry sources, in order:
+ * 1. Freenet node (WebSocket): pointer config -> registry shards -> merged.
+ * 2. HTTP /registry.json (same origin CLI/gateway, then CLI on :8787).
+ * 3. Bundled seed.json demo data.
+ * Curator states come from the node when connected, else curators.json.
+ */
 async function loadRegistry() {
+  config = await loadConfig();
+  freenet = new FreenetClient(undefined, { config });
+  wireNodeStatus();
+  const errors = [];
+  if (config.pointer || config.registry_shards || config.curators || config.curator_address) {
+    try {
+      if (await freenet.connect()) {
+        const found = await freenet.fetchRegistry(config);
+        if (found) {
+          const listings = listingsFromRegistry(found.registry);
+          const curators = (await freenet.fetchCurators(found.addresses)).map(normalizeCurator);
+          return { listings, source: 'freenet', curators };
+        }
+        errors.push('freenet: no registry shards answered');
+      } else errors.push('freenet: node offline');
+    } catch (e) { errors.push(`freenet: ${e.message ?? e}`); }
+  } else {
+    freenet.connect().catch(() => {}); // status probe only, never blocks
+  }
   const attempts = [
     ['live', '/registry.json'],
     ['live', 'http://127.0.0.1:8787/registry.json'],
     ['seed', 'seed.json'],
   ];
-  const errors = [];
   for (const [source, url] of attempts) {
     try {
       const listings = listingsFromRegistry(await fetchJson(url));
-      if (listings.length || source === 'seed') return { listings, source };
+      if (listings.length || source === 'seed') {
+        return { listings, source, curators: await loadCuratorsHttp() };
+      }
       errors.push(`${url}: empty registry`);
     } catch (e) { errors.push(String(e.message ?? e)); }
   }
   throw new Error(errors.join(' · '));
 }
 
+async function loadCuratorsHttp() {
+  for (const url of ['curators.json', '/curators.json']) {
+    try {
+      const data = await fetchJson(url, 2500);
+      const list = Array.isArray(data) ? data : data?.curators;
+      if (Array.isArray(list)) return list.map(normalizeCurator);
+    } catch { /* no curator file published — no enforcement, said plainly in UI */ }
+  }
+  return (config.curators ?? []).map((c) => normalizeCurator({ ...c, state: null }));
+}
+
+/** Recompute visible listings + verdicts from followed curators. */
+function applyCuratorSelection() {
+  const stored = parseStoredSelection(localStorage.getItem(CURATOR_STORAGE_KEY) ?? '');
+  const followed = selectedCurators(state.curators, stored);
+  const { visible, hidden, verdicts } = applyCurators(state.allListings, followed);
+  state.listings = visible;
+  state.hiddenCount = hidden.length;
+  state.verdicts = verdicts;
+  renderCuratorBar(followed);
+}
+
+function renderCuratorBar(followed) {
+  const bar = $('curator-bar');
+  if (!state.curators.length) {
+    bar.hidden = false;
+    bar.innerHTML = '<span class="muted">Curators: none configured — showing every listing unfiltered. '
+      + 'A curator list hides/endorses listings for people who follow it; nobody can delete a listing for everyone.</span>';
+    return;
+  }
+  const followedIds = new Set(followed.map((c) => c.id));
+  bar.hidden = false;
+  bar.innerHTML = '<strong>Curators you follow:</strong> ' + state.curators.map((c) => `
+    <label class="curator-toggle"><input type="checkbox" data-curator="${escapeHtml(c.id)}"
+      ${followedIds.has(c.id) ? 'checked' : ''}> ${escapeHtml(c.label)}${c.loaded ? '' : ' (not loaded)'}</label>`).join('')
+    + (state.hiddenCount
+      ? ` <span class="muted">${state.hiddenCount} listing${state.hiddenCount === 1 ? '' : 's'} hidden by your curators.</span>`
+      : '');
+  for (const box of bar.querySelectorAll('[data-curator]')) {
+    box.addEventListener('change', () => {
+      const ids = [...bar.querySelectorAll('[data-curator]:checked')].map((b) => b.dataset.curator);
+      try { localStorage.setItem(CURATOR_STORAGE_KEY, JSON.stringify(ids)); } catch { /* ignore */ }
+      applyCuratorSelection(); fillFacets(); renderBrowse();
+    });
+  }
+}
+
 function cardOf(l) { return l.card ?? l.manifest?.card ?? {}; }
+
+function verdictBadge(l) {
+  const v = state.verdicts.get(l.repo_id);
+  if (v?.action === 'endorse') return '<span class="badge endorse">endorsed by your curator</span>';
+  if (v?.action === 'flag') return '<span class="badge flag">flagged by your curator</span>';
+  return '';
+}
 
 function renderCard(l) {
   const card = cardOf(l);
@@ -95,6 +185,7 @@ function renderCard(l) {
     <div class="badges">
       ${card.licence ? `<span class="badge licence">${escapeHtml(card.licence)}</span>` : ''}
       ${card.pipeline_tag ? `<span class="badge pipeline">${escapeHtml(card.pipeline_tag)}</span>` : ''}
+      ${verdictBadge(l)}
       ${tags}
     </div>
     <div class="card-meta"><span>${files.length} file${files.length === 1 ? '' : 's'} · ${formatSize(totalSize(l))}</span>
@@ -127,6 +218,9 @@ function showBanner() {
   if (state.source === 'seed') {
     b.hidden = false; b.className = 'banner';
     b.textContent = 'Demo data — no registry reachable at /registry.json or the CLI on port 8787, so you are browsing the bundled seed listings.';
+  } else if (state.source === 'freenet') {
+    b.hidden = false; b.className = 'banner live';
+    b.textContent = 'Live registry loaded from your Freenet node (pointer → registry shards).';
   } else if (state.source === 'live') {
     b.hidden = false; b.className = 'banner live';
     b.textContent = 'Live registry loaded.';
@@ -145,7 +239,7 @@ async function copyText(text, btn) {
 }
 
 function renderDetail(repoId) {
-  const l = state.listings.find((x) => x.repo_id === repoId);
+  const l = state.allListings.find((x) => x.repo_id === repoId) ?? state.listings.find((x) => x.repo_id === repoId);
   const view = $('detail-view');
   $('browse-view').hidden = true; $('page-view').hidden = true; view.hidden = false;
   if (!l) {
@@ -172,8 +266,16 @@ function renderDetail(repoId) {
     ['Message', m.message],
   ].filter(([, v]) => v).map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('');
 
+  const verdict = state.verdicts.get(l.repo_id) ?? curatorVerdict(l, []);
+  const verdictBanner = verdict.action ? `<div class="banner" role="status"><strong>${
+    verdict.action === 'hide' ? 'Hidden by a curator you follow'
+    : verdict.action === 'flag' ? 'Flagged by a curator you follow'
+    : 'Endorsed by a curator you follow'}.</strong> ${
+    verdict.reasons.map((r) => `${escapeHtml(r.curator)}: ${escapeHtml(r.action)}${r.reason ? ` — ${escapeHtml(r.reason)}` : ''}`).join(' · ')
+    } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
+    ${verdictBanner}
     <div class="detail-head">
       <span class="kind">${KIND_ICON[l.kind] ?? ''}${escapeHtml(l.kind)}</span>
       <h1>${escapeHtml(l.slug)}</h1>
@@ -305,13 +407,22 @@ function renderPublish() {
   $('browse-view').hidden = true; $('detail-view').hidden = true;
   const view = $('page-view'); view.hidden = false;
   const saved = (() => { try { return JSON.parse(localStorage.getItem('freeharbour:draft') ?? 'null'); } catch { return null; } })();
+  const verdict = state.verdicts.get(l.repo_id) ?? curatorVerdict(l, []);
+  const verdictBanner = verdict.action ? `<div class="banner" role="status"><strong>${
+    verdict.action === 'hide' ? 'Hidden by a curator you follow'
+    : verdict.action === 'flag' ? 'Flagged by a curator you follow'
+    : 'Endorsed by a curator you follow'}.</strong> ${
+    verdict.reasons.map((r) => `${escapeHtml(r.curator)}: ${escapeHtml(r.action)}${r.reason ? ` — ${escapeHtml(r.reason)}` : ''}`).join(' · ')
+    } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
+    ${verdictBanner}
     <div class="detail-head"><h1>Publish to Freeharbour</h1>
-      <p class="muted">Compose a listing, then sign &amp; publish via your Freenet delegate
-      (or the local CLI proxy on port 8787). Your owner id comes from your signing key —
-      it is never typed into this page. If nothing answers, the draft is kept on this
-      device and you get the exact CLI command to publish it later.</p></div>
+      <p class="muted">Compose a listing draft. In-browser signing/publishing is not wired yet:
+      the delegate can sign (origin-allowlisted, with your confirmation in the node), but building
+      a signed listing in this page is not implemented, so this form will not pretend otherwise.
+      It saves the draft on this device, lets you download it, tries the local CLI proxy on
+      port 8787 if you run one, and shows the CLI command that really publishes.</p></div>
     <form id="publish-form" class="panel stack-form" novalidate>
       <div class="form-grid">
         <label>Kind <select name="kind">
@@ -350,7 +461,7 @@ function renderPublish() {
   $('publish-preview-btn').addEventListener('click', () => {
     const { ok, errors, draft } = readDraft();
     if (!ok) return showErrors(errors);
-    $('publish-result').innerHTML = `<h2>Unsigned payload (delegate signs this)</h2>
+    $('publish-result').innerHTML = `<h2>Unsigned draft payload (nothing has signed this)</h2>
       <pre class="payload">${escapeHtml(JSON.stringify(buildPublishPayload(draft), null, 2))}</pre>`;
   });
   $('publish-download-btn').addEventListener('click', () => {
@@ -366,7 +477,7 @@ function renderPublish() {
     const { ok, errors, draft } = readDraft();
     if (!ok) return showErrors(errors);
     const out = $('publish-result');
-    out.innerHTML = '<p class="muted">Asking your delegate / CLI proxy to sign &amp; publish…</p>';
+    out.innerHTML = '<p class="muted">Trying the local CLI proxy… (browser delegate publish is not wired yet)</p>';
     // Delegate stub first (FreenetClient.signAndPublish), then CLI proxy endpoints.
     const delegate = await freenet.signAndPublish(buildPublishPayload(draft)).catch(() => null);
     const result = delegate?.ok ? delegate : await attemptPublish(buildPublishPayload(draft));
@@ -390,8 +501,16 @@ function renderPublish() {
 function renderSpaceDemo() {
   $('browse-view').hidden = true; $('detail-view').hidden = true;
   const view = $('page-view'); view.hidden = false;
+  const verdict = state.verdicts.get(l.repo_id) ?? curatorVerdict(l, []);
+  const verdictBanner = verdict.action ? `<div class="banner" role="status"><strong>${
+    verdict.action === 'hide' ? 'Hidden by a curator you follow'
+    : verdict.action === 'flag' ? 'Flagged by a curator you follow'
+    : 'Endorsed by a curator you follow'}.</strong> ${
+    verdict.reasons.map((r) => `${escapeHtml(r.curator)}: ${escapeHtml(r.action)}${r.reason ? ` — ${escapeHtml(r.reason)}` : ''}`).join(' · ')
+    } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
+    ${verdictBanner}
     <div class="detail-head"><span class="kind">${KIND_ICON.space}space · template</span>
       <h1>${escapeHtml(SPACE_TEMPLATE.name)}</h1>
       <p class="muted">${escapeHtml(SPACE_TEMPLATE.note)}</p></div>
@@ -444,11 +563,12 @@ async function init() {
   $('grid').innerHTML = '<div class="skeleton"></div>'.repeat(6);
   renderBrowse();
   try {
-    const { listings, source } = await loadRegistry();
-    state.listings = listings; state.source = source;
+    const { listings, source, curators } = await loadRegistry();
+    state.allListings = listings; state.source = source; state.curators = curators ?? [];
+    applyCuratorSelection();
     $('error').hidden = true;
   } catch (e) {
-    state.source = 'error'; state.listings = [];
+    state.source = 'error'; state.listings = []; state.allListings = [];
     $('error').hidden = false;
     $('error-detail').textContent = `Tried /registry.json, the CLI on port 8787, and seed.json. ${e.message ?? e}`;
   }
@@ -475,13 +595,12 @@ $('clear-filters').addEventListener('click', () => {
 $('retry').addEventListener('click', init);
 window.addEventListener('hashchange', route);
 
-// Freenet node probe — informational only, never blocks the UI.
-const freenet = new FreenetClient();
-freenet.onStatus((on) => {
-  const el = $('node-status');
-  el.className = `node-status ${on ? 'on' : 'off'}`;
-  $('node-status-text').textContent = on ? 'node: connected' : 'node: offline (HTTP/demo)';
-});
-freenet.connect().catch(() => {});
+function wireNodeStatus() {
+  freenet.onStatus((on) => {
+    const el = $('node-status');
+    el.className = `node-status ${on ? 'on' : 'off'}`;
+    $('node-status-text').textContent = on ? 'node: connected' : 'node: offline (HTTP/demo)';
+  });
+}
 
 init();

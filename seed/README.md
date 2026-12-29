@@ -32,8 +32,9 @@ elsewhere does not erase them.
    carry a note explaining the conflict. Do not mirror them until the
    importer reads the card and LICENSE at the pinned revision and resolves
    it. Right now that is the four Whisper entries: upstream Whisper is MIT,
-   some Hugging Face cards and mirrors say Apache-2.0. Retain both notices
-   until it is settled.
+   HF metadata checked 2026-12-29 says Apache-2.0 (not gated). Both are
+   permissive, but which notice ships is a human call: retain both notices
+   and keep the entries skipped until it is settled.
 
 Excluded on purpose, as examples of the rule working:
 
@@ -70,9 +71,18 @@ Import the whole catalogue by walking the list. There is no bulk scrape
 mode and there should not be one.
 
 ```sh
-# sketch. The CLI grows this flag when the catalogue format settles.
+freeharbour import --catalogue seed/catalogue.json --tier core --dry-run
 freeharbour import --catalogue seed/catalogue.json --tier core
+freeharbour import --catalogue seed/catalogue.json --tier core --network
 ```
+
+Catalogue import is metadata/listings only: it checks each entry's
+pinned `revision` and licence against live HF metadata, refuses gated
+or licence-mismatched entries, hashes small non-LFS files under a cap,
+and fails loudly on unhashed files. Model weights are never downloaded
+by import; seeding bytes is a separate, deliberate step
+(`push --seed` / `seed`). Entries with `"licence_verified": false`
+(the four Whisper models) are flagged and skipped until resolved.
 
 `core` is the launch set. `optional-large` entries are over roughly 3 GB.
 Mirror their metadata always. Seed their bytes when disk allows.

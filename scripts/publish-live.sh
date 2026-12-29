@@ -109,15 +109,23 @@ def publishable(listing):
 valid, skipped = {}, []
 for repo_id, listing in sorted(listings.items()):
     (valid.__setitem__(repo_id, listing) if publishable(listing) else skipped.append(repo_id))
+    if repo_id in valid and not listing.get("pow"):
+        print(f"[publish-live] WARNING: {repo_id} has no proof-of-work stamp "
+              "(pre-PoW listing); the registry contract will drop it. Re-push it "
+              "with the current CLI to mint a stamp + seq.", file=sys.stderr)
 for repo_id in skipped:
     print(f"[publish-live] WARNING: skipping {repo_id}: some files have no sha256 "
           "(HF non-LFS import); registry/repo contracts would reject it", file=sys.stderr)
 
 rows = []
 def add(name, pkg, params, state):
+    # params may be a raw string: key derivation hashes the exact bytes,
+    # so registry/repo/social params must match the contract crates'
+    # to_bytes() field order, NOT sorted JSON.
     pfile = out / "params" / f"{name}.json"
     sfile = out / "states" / f"{name}.json"
-    pfile.write_text(json.dumps(params, separators=(",", ":"), sort_keys=True))
+    pfile.write_text(params if isinstance(params, str)
+                     else json.dumps(params, separators=(",", ":"), sort_keys=True))
     sfile.write_bytes(b"" if state is None else
                       json.dumps(state, separators=(",", ":"), sort_keys=True).encode())
     rows.append((name, f"target/wasm32-unknown-unknown/release/freeharbour_contract_{pkg}.wasm",
@@ -146,19 +154,23 @@ if valid:
                       "--counter", str(listing.get("updated_unix", 1)))
         if bp: branches["main"] = bp
         add(f"repo-{slug}", "repo",
-            {"repo_id": repo_id, "owner_id": listing["owner_id"],
-             "public_key": listing["public_key"]},
+            '{"repo_id":%s,"owner_id":%s,"public_key":%s}' % (
+                json.dumps(repo_id), json.dumps(listing["owner_id"]),
+                json.dumps(listing["public_key"])),
             {"repo_id": repo_id,
              "versions": {listing["latest_rev"]: listing["manifest"]},
-             "branches": branches, "tombstones": []})
-        add(f"social-{slug}", "social", {"repo_id": repo_id}, None)
+             "branches": branches, "tombstones": {}})
+        # SocialParams::to_bytes order: repo_id, pow_bits (default 14), sig_version omitted at 1.
+        add(f"social-{slug}", "social",
+            '{"repo_id":%s,"pow_bits":14}' % json.dumps(repo_id), None)
 else:
     print("[publish-live] WARNING: no publishable listings in local registry; "
           "publishing an uninitialized repo instance for slug 'tiny-model'. "
           "Push a model first for a meaningful repo/registry state.", file=sys.stderr)
     add("repo-tiny-model", "repo",
-        {"repo_id": f"{owner_id}/tiny-model", "owner_id": owner_id,
-         "public_key": public_key}, None)
+        '{"repo_id":%s,"owner_id":%s,"public_key":%s}' % (
+            json.dumps(f"{owner_id}/tiny-model"), json.dumps(owner_id),
+            json.dumps(public_key)), None)
 
 shards = {}
 for repo_id, listing in valid.items():
@@ -167,7 +179,11 @@ for repo_id, listing in valid.items():
 if not shards:
     shards = {0: {}}
 for shard, shard_listings in sorted(shards.items()):
-    add(f"registry-shard-{shard}", "registry", {"shard": shard},
+    # Params bytes must match RegistryParams::for_repo exactly (key
+    # derivation hashes them): {"shard":N,"shard_version":1,"pow_bits":16}
+    # in crate field order (common DEFAULT_REGISTRY_POW_BITS=16).
+    add(f"registry-shard-{shard}", "registry",
+        '{"shard":%d,"shard_version":1,"pow_bits":16}' % shard,
         {"listings": shard_listings})
 
 tiny = (root / "examples" / "tiny-model" / "model.safetensors").read_bytes()
@@ -230,8 +246,39 @@ else
   log "WARNING: CLI binary missing; pointer not in plan (build without --skip-build)"
 fi
 
+
+# ------------------------------------------------------------- UI config
+# G-5: the published UI must know where the contracts live, or it shows
+# demo data. freeharbour-config.json (read by ui/src/freenet.js) pins the
+# pointer contract (stable signpost) plus direct shard/curator/social
+# addresses as fallback. Written to $OUT always; copied into ui/dist
+# after the UI build below.
+OUT="$OUT" python3 - <<'PY'
+import json, os
+from pathlib import Path
+out = Path(os.environ["OUT"])
+ids = {}
+for line in (out / "contract-ids.tsv").read_text().splitlines():
+    if "\t" in line:
+        name, key = line.split("\t", 1)
+        ids[name] = key
+config = {
+    "pointer": ids.get("pointer", ""),
+    "registry_shards": {
+        name.removeprefix("registry-shard-"): key
+        for name, key in sorted(ids.items()) if name.startswith("registry-shard-")
+    },
+    "curator_address": ids.get("curator", ""),
+    "social_address": next((k for n, k in sorted(ids.items()) if n.startswith("social-")), ""),
+    "profile_address": ids.get("profile", ""),
+}
+(out / "freeharbour-config.json").write_text(json.dumps(config, indent=2) + "\n")
+print(f"[publish-live] UI config: {out / 'freeharbour-config.json'} "
+      f"(pointer={config['pointer'] or 'MISSING'}, {len(config['registry_shards'])} shard(s))")
+PY
+
 if [ "$DRY_RUN" -eq 1 ]; then
-  log "dry-run: plan in $PLAN, ids in $OUT/contract-ids.tsv — nothing published, no node started"
+  log "dry-run: plan in $PLAN, ids in $OUT/contract-ids.tsv, UI config in $OUT/freeharbour-config.json — nothing published, no node started"
   exit 0
 fi
 
@@ -324,6 +371,8 @@ if [ "$SKIP_UI" -eq 0 ]; then
   command -v npm >/dev/null || die "npm not found (needed to build the UI; or use --skip-ui)"
   log "building UI and publishing it as a Freenet website (web container)"
   (cd ui && npm run build)
+  cp "$OUT/freeharbour-config.json" ui/dist/freeharbour-config.json
+  log "injected ui/dist/freeharbour-config.json (pointer + shard addresses; UI reads live contracts, not demo data)"
   if ! "$FDEV_BIN" website list 2>/dev/null | grep -q freeharbour; then
     "$FDEV_BIN" website init freeharbour
     log "created website signing key 'freeharbour' (~/.config/freenet/website-keys/) — BACK IT UP offline; losing it loses the site address"

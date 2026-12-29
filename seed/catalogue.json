@@ -1,6 +1,7 @@
 {
   "catalogue": "freeharbour-seed-v1",
   "generated": "2026-12-28",
+  "revisions_pinned": "2026-12-29: revision per entry fetched from HF API metadata (sha field); licences cross-checked against HF metadata the same day — all matched the catalogue except the 4 Whisper entries, where HF metadata says apache-2.0 while upstream Whisper is MIT (both permissive, still licence_verified=false and skipped by catalogue import until a human reads LICENSE at the pinned revision). No weights were downloaded to pin these.",
   "purpose": "Seed catalogue for Freeharbour. Small, permissively licensed models only. Mirror unmodified, with licence, attribution and NOTICE retained, at a pinned revision, with SHA-256 per file. See seed/README.md.",
   "licence_policy": "apache-2.0, mit, bsd-3-clause, cc0-1.0 only. No Llama or other community licences, no OpenRAIL, no non-commercial, no gated models, no licence: other.",
   "licence_verified_meaning": "true means the licence was checked against web sources on 2026-12-28. It is not a legal opinion and it does not replace reading the card and LICENSE file at import time. false means UNVERIFIED. Do not mirror an unverified entry until the importer resolves the note.",
@@ -8,6 +9,7 @@
   "models": [
     {
       "hf_id": "HuggingFaceTB/SmolLM2-135M",
+      "revision": "93efa2f097d58c2a74874c7e644dbc9b0cee75a2",
       "slug": "huggingfacetb-smollm2-135m",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -20,6 +22,7 @@
     },
     {
       "hf_id": "HuggingFaceTB/SmolLM2-135M-Instruct",
+      "revision": "12fd25f77366fa6b3b4b768ec3050bf629380bac",
       "slug": "huggingfacetb-smollm2-135m-instruct",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -32,6 +35,7 @@
     },
     {
       "hf_id": "HuggingFaceTB/SmolLM2-360M",
+      "revision": "f8027fd0eaeea54caa13c31d31b9fdc459c38b49",
       "slug": "huggingfacetb-smollm2-360m",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -44,6 +48,7 @@
     },
     {
       "hf_id": "HuggingFaceTB/SmolLM2-360M-Instruct",
+      "revision": "a10cc1512eabd3dde888204e902eca88bddb4951",
       "slug": "huggingfacetb-smollm2-360m-instruct",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -56,6 +61,7 @@
     },
     {
       "hf_id": "HuggingFaceTB/SmolLM2-1.7B-Instruct",
+      "revision": "31b70e2e869a7173562077fd711b654946d38674",
       "slug": "huggingfacetb-smollm2-1-7b-instruct",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -68,6 +74,7 @@
     },
     {
       "hf_id": "Qwen/Qwen2.5-0.5B-Instruct",
+      "revision": "7ae557604adf67be50417f59c2c2f167def9a775",
       "slug": "qwen-qwen2-5-0-5b-instruct",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -81,6 +88,7 @@
     },
     {
       "hf_id": "Qwen/Qwen2.5-1.5B-Instruct",
+      "revision": "989aa7980e4cf806f80c7fef2b1adb7bc71aa306",
       "slug": "qwen-qwen2-5-1-5b-instruct",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -94,6 +102,7 @@
     },
     {
       "hf_id": "Qwen/Qwen2.5-Coder-1.5B-Instruct",
+      "revision": "2e1fd397ee46e1388853d2af2c993145b0f1098a",
       "slug": "qwen-qwen2-5-coder-1-5b-instruct",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -107,6 +116,7 @@
     },
     {
       "hf_id": "Qwen/Qwen3-0.6B",
+      "revision": "c1899de289a04d12100db370d81485cdf75e47ca",
       "slug": "qwen-qwen3-0-6b",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -119,6 +129,7 @@
     },
     {
       "hf_id": "TinyLlama/TinyLlama-1.1B-Chat-v1.0",
+      "revision": "fe8a4ea1ffedaf415f4da2f062534de366a451e6",
       "slug": "tinyllama-tinyllama-1-1b-chat-v1-0",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -131,6 +142,7 @@
     },
     {
       "hf_id": "HuggingFaceTB/SmolVLM-256M-Instruct",
+      "revision": "d039ab0d4b9311b617e8ffec1d06c8464364aeb3",
       "slug": "huggingfacetb-smolvlm-256m-instruct",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -143,6 +155,7 @@
     },
     {
       "hf_id": "EleutherAI/pythia-160m",
+      "revision": "50f5173d932e8e61f858120bcb800b97af589f46",
       "slug": "eleutherai-pythia-160m",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -155,6 +168,7 @@
     },
     {
       "hf_id": "openai-community/gpt2",
+      "revision": "607a30d783dfa663caf39e06633721c8d4cfcd7e",
       "slug": "openai-community-gpt2",
       "licence": "mit",
       "licence_verified": true,
@@ -167,6 +181,7 @@
     },
     {
       "hf_id": "google/flan-t5-small",
+      "revision": "0fc9ddf78a1e988dac52e2dac162b0ede4fd74ab",
       "slug": "google-flan-t5-small",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -179,6 +194,7 @@
     },
     {
       "hf_id": "sentence-transformers/all-MiniLM-L6-v2",
+      "revision": "1110a243fdf4706b3f48f1d95db1a4f5529b4d41",
       "slug": "sentence-transformers-all-minilm-l6-v2",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -191,6 +207,7 @@
     },
     {
       "hf_id": "sentence-transformers/all-MiniLM-L12-v2",
+      "revision": "a50ef00143b4d5391434df20ae11632588ac25be",
       "slug": "sentence-transformers-all-minilm-l12-v2",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -203,6 +220,7 @@
     },
     {
       "hf_id": "sentence-transformers/all-mpnet-base-v2",
+      "revision": "e8c3b32edf5434bc2275fc9bab85f82640a19130",
       "slug": "sentence-transformers-all-mpnet-base-v2",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -215,6 +233,7 @@
     },
     {
       "hf_id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+      "revision": "e8f8c211226b894fcb81acc59f3b34ba3efd5f42",
       "slug": "sentence-transformers-paraphrase-multilingual-minilm-l12-v2",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -227,6 +246,7 @@
     },
     {
       "hf_id": "BAAI/bge-small-en-v1.5",
+      "revision": "5c38ec7c405ec4b44b94cc5a9bb96e735b38267a",
       "slug": "baai-bge-small-en-v1-5",
       "licence": "mit",
       "licence_verified": true,
@@ -239,6 +259,7 @@
     },
     {
       "hf_id": "BAAI/bge-base-en-v1.5",
+      "revision": "a5beb1e3e68b9ab74eb54cfd186867f64f240e1a",
       "slug": "baai-bge-base-en-v1-5",
       "licence": "mit",
       "licence_verified": true,
@@ -251,6 +272,7 @@
     },
     {
       "hf_id": "intfloat/multilingual-e5-small",
+      "revision": "614241f622f53c4eeff9890bdc4f31cfecc418b3",
       "slug": "intfloat-multilingual-e5-small",
       "licence": "mit",
       "licence_verified": true,
@@ -263,6 +285,7 @@
     },
     {
       "hf_id": "nomic-ai/nomic-embed-text-v1.5",
+      "revision": "e9b6763023c676ca8431644204f50c2b100d9aab",
       "slug": "nomic-ai-nomic-embed-text-v1-5",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -275,6 +298,7 @@
     },
     {
       "hf_id": "cross-encoder/ms-marco-MiniLM-L6-v2",
+      "revision": "233902d25c440f23af6f7d6e94d2946bac0bee0a",
       "slug": "cross-encoder-ms-marco-minilm-l6-v2",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -288,6 +312,7 @@
     },
     {
       "hf_id": "BAAI/bge-reranker-base",
+      "revision": "2cfc18c9415c912f9d8155881c133215df768a70",
       "slug": "baai-bge-reranker-base",
       "licence": "mit",
       "licence_verified": true,
@@ -300,6 +325,7 @@
     },
     {
       "hf_id": "openai/whisper-tiny",
+      "revision": "169d4a4341b33bc18d8881c4b69c2e104e1cc0af",
       "slug": "openai-whisper-tiny",
       "licence": "mit",
       "licence_verified": false,
@@ -309,10 +335,11 @@
       "tier": "core",
       "https_locator_pattern": "https://huggingface.co/openai/whisper-tiny/resolve/{revision}/{filename}",
       "origin_url": "https://huggingface.co/openai/whisper-tiny",
-      "licence_note": "UNVERIFIED: upstream Whisper is MIT, some HF cards and mirrors say apache-2.0. Importer must read the card and LICENSE at the pinned revision and retain both notices until resolved."
+      "licence_note": "UNVERIFIED: upstream Whisper is MIT, some HF cards and mirrors say apache-2.0. Importer must read the card and LICENSE at the pinned revision and retain both notices until resolved. Checked 2026-12-29 via HF API metadata: HF says apache-2.0, not gated; conflict with upstream MIT remains unresolved, entry stays skipped."
     },
     {
       "hf_id": "openai/whisper-tiny.en",
+      "revision": "87c7102498dcde7456f24cfd30239ca606ed9063",
       "slug": "openai-whisper-tiny-en",
       "licence": "mit",
       "licence_verified": false,
@@ -326,6 +353,7 @@
     },
     {
       "hf_id": "openai/whisper-base",
+      "revision": "e37978b90ca9030d5170a5c07aadb050351a65bb",
       "slug": "openai-whisper-base",
       "licence": "mit",
       "licence_verified": false,
@@ -339,6 +367,7 @@
     },
     {
       "hf_id": "openai/whisper-base.en",
+      "revision": "911407f4214e0e1d82085af863093ec0b66f9cd6",
       "slug": "openai-whisper-base-en",
       "licence": "mit",
       "licence_verified": false,
@@ -352,6 +381,7 @@
     },
     {
       "hf_id": "hexgrad/Kokoro-82M",
+      "revision": "f3ff3571791e39611d31c381e3a41a3af07b4987",
       "slug": "hexgrad-kokoro-82m",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -365,6 +395,7 @@
     },
     {
       "hf_id": "google/vit-base-patch16-224",
+      "revision": "3f49326eb077187dfe1c2a2bb15fbd74e6ab91e3",
       "slug": "google-vit-base-patch16-224",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -377,6 +408,7 @@
     },
     {
       "hf_id": "microsoft/resnet-50",
+      "revision": "34c2154c194f829b11125337b98c8f5f9965ff19",
       "slug": "microsoft-resnet-50",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -389,6 +421,7 @@
     },
     {
       "hf_id": "facebook/detr-resnet-50",
+      "revision": "1d5f47bd3bdd2c4bbfa585418ffe6da5028b4c0b",
       "slug": "facebook-detr-resnet-50",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -401,6 +434,7 @@
     },
     {
       "hf_id": "laion/CLIP-ViT-B-32-laion2B-s34B-b79K",
+      "revision": "1a25a446712ba5ee05982a381eed697ef9b435cf",
       "slug": "laion-clip-vit-b-32-laion2b-s34b-b79k",
       "licence": "mit",
       "licence_verified": true,
@@ -414,6 +448,7 @@
     },
     {
       "hf_id": "distilbert/distilbert-base-uncased",
+      "revision": "12040accade4e8a0f71eabdb258fecc2e7e948be",
       "slug": "distilbert-distilbert-base-uncased",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -426,6 +461,7 @@
     },
     {
       "hf_id": "google-bert/bert-base-uncased",
+      "revision": "86b5e0934494bd15c9632b12f734a8a67f723594",
       "slug": "google-bert-bert-base-uncased",
       "licence": "apache-2.0",
       "licence_verified": true,
@@ -438,6 +474,7 @@
     },
     {
       "hf_id": "FacebookAI/roberta-base",
+      "revision": "e2da8e2f811d1448a5b465c236feacd80ffbac7b",
       "slug": "facebookai-roberta-base",
       "licence": "mit",
       "licence_verified": true,
@@ -450,6 +487,7 @@
     },
     {
       "hf_id": "microsoft/deberta-v3-base",
+      "revision": "8ccc9b6f36199bec6961081d44eb72fb3f7353f3",
       "slug": "microsoft-deberta-v3-base",
       "licence": "mit",
       "licence_verified": true,

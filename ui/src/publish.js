@@ -1,6 +1,7 @@
 // Publish flow — pure draft validation / payload building / transport.
-// No DOM. The owner identity is never typed into the form: signing happens
-// in the Freenet delegate (or the local CLI proxy), which derives owner_id
+// No DOM. The owner identity is never typed into the form: signing would happen
+// in the Freenet delegate or CLI (browser publish is not wired yet; see
+// freenet.js signAndPublish), which derives owner_id
 // from the signing key. This module only composes an unsigned draft.
 
 export const PUBLISH_KINDS = ['model', 'dataset', 'space'];
@@ -105,7 +106,10 @@ export function buildPublishPayload(draft, nowUnix = Math.floor(Date.now() / 100
 }
 
 export function publishCliCommand(draft) {
-  return `freeharbour publish --kind ${draft?.kind ?? 'model'} --slug ${draft?.slug ?? '<slug>'} --draft freeharbour-draft.json`;
+  // The real CLI publishes a directory of files; there is no
+  // `freeharbour publish --draft` command. The downloaded draft JSON is a
+  // record of the form, not CLI input.
+  return `freeharbour push <dir-with-your-files> --slug ${draft?.slug ?? '<slug>'} --kind ${draft?.kind ?? 'model'} --licence ${draft?.card?.licence ?? '<licence>'}`;
 }
 
 /**

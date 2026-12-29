@@ -29,7 +29,10 @@ listings = json.loads((home/"registry.json").read_text())["listings"]
 repo_id, listing = next(iter(listings.items()))
 shard = int(hashlib.sha256(repo_id.encode()).hexdigest()[:2], 16)
 for name, sh in [("v1", shard), ("v2", (shard+1) % 256)]:
-    (work/f"reg-{name}-params.json").write_text(json.dumps({"shard": sh}))
+    # Params bytes must match RegistryParams::for_repo exactly, crate
+    # field order: {"shard":N,"shard_version":1,"pow_bits":16}.
+    (work/f"reg-{name}-params.json").write_text(
+        '{"shard":%d,"shard_version":1,"pow_bits":16}' % sh)
     (work/f"reg-{name}-state.json").write_text(json.dumps({"listings": {repo_id: listing}}))
 (work/"shard.txt").write_text(str(shard))
 PY

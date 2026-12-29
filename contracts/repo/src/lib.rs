@@ -3,24 +3,28 @@
 //! One instance per repo; parameters bind it to `repo_id` (`owner_id/slug`)
 //! and the owner's key. State is a [`RepoState`] (serde_json bytes):
 //! an append-only set of signed version manifests (key = rev id = manifest
-//! hash) plus signed last-writer-wins branch pointers. Merge is set union
-//! for versions and max-by-`(counter, rev, signature, hash)` per branch —
-//! associative/commutative/idempotent. Empty state bytes are the
-//! uninitialized state and validate as Valid. State capped well under 4 MiB.
+//! hash), signed last-writer-wins branch pointers, and signed publisher
+//! tombstones retracting individual versions (G-11; the version itself is
+//! retained so merge stays idempotent — clients treat an active
+//! tombstone's rev as retracted, and a higher-seq `active: false` record
+//! undoes it). Merge is set union for versions, max-by-`(counter, rev,
+//! signature, hash)` per branch, max-by-`(seq, created_unix, signature,
+//! hash)` per tombstone, then deterministic trim-to-cap (oldest
+//! unreferenced versions first, tombstones last) so a merge can never
+//! produce over-cap state that sanitizes to empty (G-9). Empty state
+//! bytes are the uninitialized state and validate as Valid.
 //!
 //! Branch pointers: common's `BranchPointer` carries a signature but does
 //! not define its payload; this crate defines it (see
 //! [`branch_pointer_unsigned_bytes`]) and provides [`sign_branch_pointer`]
-//! for clients. Tombstones in common's `RepoState` are bare rev-id strings
-//! with no signature, so they cannot be authenticated: a state containing
-//! tombstones is Invalid, and update drops them. Signed tombstones need a
-//! common-type change (recorded for the coordinator).
+//! and [`sign_repo_tombstone`] for clients.
 //!
 //! Pure byte-level core first (unit-tested natively), thin `#[contract]`
 //! wrapper at the bottom.
 
 use freeharbour_common::{
-    canonical, sha256_hex, verify, BranchPointer, Identity, Manifest, RepoState,
+    branch_merge_key, canonical, repo_tombstone_merge_key, sha256_hex, verify, BranchPointer,
+    Identity, Manifest, RepoState, RepoTombstone, SIG_VERSION,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +34,10 @@ use freenet_stdlib::prelude::*;
 
 /// Hard cap on serialized state (guidance: well under 4 MiB per instance).
 pub const MAX_STATE_BYTES: usize = 3 * 1024 * 1024;
+/// Merge inputs larger than the cap are decoded (to this bound) and
+/// trimmed instead of sanitizing to empty (G-9).
+pub const MAX_MERGE_INPUT_BYTES: usize = 4 * MAX_STATE_BYTES;
+pub const MAX_TOMBSTONE_REASON_CHARS: usize = 2048;
 pub const MAX_CARD_MARKDOWN_BYTES: usize = 64 * 1024;
 pub const MAX_FILES_PER_MANIFEST: usize = 4096;
 pub const MAX_BRANCHES: usize = 256;
@@ -43,6 +51,12 @@ pub struct RepoParams {
     pub repo_id: String,
     pub owner_id: String,
     pub public_key: String,
+    /// Signature/identity format version (G-17); omitted at 1.
+    #[serde(
+        default = "freeharbour_common::default_sig_version",
+        skip_serializing_if = "freeharbour_common::is_default_sig_version"
+    )]
+    pub sig_version: u32,
 }
 
 impl RepoParams {
@@ -51,6 +65,7 @@ impl RepoParams {
             repo_id: format!("{}/{}", id.owner_id, slug),
             owner_id: id.owner_id.clone(),
             public_key: id.public_key.clone(),
+            sig_version: SIG_VERSION,
         }
     }
     pub fn to_bytes(&self) -> Vec<u8> {
@@ -61,6 +76,7 @@ impl RepoParams {
         let slug = p.repo_id.strip_prefix(&format!("{}/", p.owner_id))?;
         (!slug.is_empty()
             && !slug.contains('/')
+            && p.sig_version == SIG_VERSION
             && owner_id_matches(&p.public_key, &p.owner_id))
         .then_some(p)
     }
@@ -72,6 +88,16 @@ impl RepoParams {
 pub struct RepoSummary {
     pub versions: BTreeSet<String>,
     pub branches: BTreeMap<String, BranchSummary>,
+    #[serde(default)]
+    pub tombstones: BTreeMap<String, TombstoneSummary>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TombstoneSummary {
+    pub seq: u64,
+    pub created_unix: u64,
+    pub signature: String,
+    pub hash: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,14 +112,23 @@ pub struct BranchSummary {
 /// Canonical bytes a branch-pointer signature covers. Binding repo + branch
 /// name prevents replaying a pointer into another repo or branch.
 pub fn branch_pointer_unsigned_bytes(repo_id: &str, branch: &str, rev: &str, counter: u64) -> Vec<u8> {
+    branch_pointer_unsigned_bytes_v(repo_id, branch, rev, counter, SIG_VERSION)
+}
+
+fn branch_pointer_unsigned_bytes_v(
+    repo_id: &str, branch: &str, rev: &str, counter: u64, sig_version: u32,
+) -> Vec<u8> {
     #[derive(Serialize)]
     struct Unsigned<'a> {
         repo_id: &'a str,
         branch: &'a str,
         rev: &'a str,
         counter: u64,
+        // Omitted at v1 so pre-batch pointer signatures still verify.
+        #[serde(skip_serializing_if = "freeharbour_common::is_default_sig_version")]
+        sig_version: u32,
     }
-    canonical(&Unsigned { repo_id, branch, rev, counter })
+    canonical(&Unsigned { repo_id, branch, rev, counter, sig_version })
 }
 
 /// Build and sign a branch pointer for clients (CLI/delegate).
@@ -107,6 +142,7 @@ pub fn sign_branch_pointer(
     BranchPointer {
         rev: rev.to_string(),
         counter,
+        sig_version: SIG_VERSION,
         signature: id.sign(&branch_pointer_unsigned_bytes(repo_id, branch, rev, counter)),
     }
 }
@@ -117,20 +153,37 @@ pub fn verify_branch_pointer(
     branch: &str,
     pointer: &BranchPointer,
 ) -> bool {
-    !pointer.signature.is_empty()
+    pointer.sig_version == SIG_VERSION
+        && !pointer.signature.is_empty()
         && verify(
             public_key,
-            &branch_pointer_unsigned_bytes(repo_id, branch, &pointer.rev, pointer.counter),
+            &branch_pointer_unsigned_bytes_v(
+                repo_id, branch, &pointer.rev, pointer.counter, pointer.sig_version),
             &pointer.signature,
         )
 }
 
-pub fn encode_state(state: &RepoState) -> Vec<u8> {
-    serde_json::to_vec(state).expect("serializable")
+/// Build and sign a publisher tombstone retracting `rev_id` (G-11).
+/// `seq` is per-rev: increment it to supersede (e.g. undo with
+/// `active: false` via [`sign_repo_tombstone_active`]).
+pub fn sign_repo_tombstone(
+    id: &Identity, repo_id: &str, rev_id: &str, reason_code: &str, created_unix: u64, seq: u64,
+) -> RepoTombstone {
+    sign_repo_tombstone_active(id, repo_id, rev_id, reason_code, created_unix, seq, true)
 }
 
-fn branch_merge_key(p: &BranchPointer) -> (u64, String, String, String) {
-    (p.counter, p.rev.clone(), p.signature.clone(), sha256_hex(&canonical(p)))
+pub fn sign_repo_tombstone_active(
+    id: &Identity, repo_id: &str, rev_id: &str, reason_code: &str,
+    created_unix: u64, seq: u64, active: bool,
+) -> RepoTombstone {
+    let mut t = RepoTombstone::new(repo_id, rev_id, reason_code, created_unix, seq);
+    t.active = active;
+    t.sign_with(id);
+    t
+}
+
+pub fn encode_state(state: &RepoState) -> Vec<u8> {
+    serde_json::to_vec(state).expect("serializable")
 }
 
 fn manifest_valid(params: &RepoParams, rev_id: &str, m: &Manifest) -> bool {
@@ -158,7 +211,15 @@ fn branch_valid(
 }
 
 fn decode(state: &[u8]) -> Option<RepoState> {
-    if state.len() > MAX_STATE_BYTES {
+    decode_capped(state, MAX_STATE_BYTES)
+}
+
+fn decode_for_merge(state: &[u8]) -> Option<RepoState> {
+    decode_capped(state, MAX_MERGE_INPUT_BYTES)
+}
+
+fn decode_capped(state: &[u8], cap: usize) -> Option<RepoState> {
+    if state.len() > cap {
         return None;
     }
     if state.is_empty() {
@@ -167,16 +228,24 @@ fn decode(state: &[u8]) -> Option<RepoState> {
     serde_json::from_slice(state).ok()
 }
 
-/// Valid versions from a state, plus its raw branch pointers (branches are
-/// filtered later, against the merged version set, so a pointer arriving
-/// before its manifest in a delta is not lost).
+fn tombstone_valid(params: &RepoParams, rev_id: &str, t: &RepoTombstone) -> bool {
+    rev_id == t.rev_id
+        && t.repo_id == params.repo_id
+        && t.reason.chars().count() <= MAX_TOMBSTONE_REASON_CHARS
+        && t.verify(&params.public_key)
+}
+
+/// Valid versions/tombstones from a state, plus its raw branch pointers
+/// (branches are filtered later, against the merged version set, so a
+/// pointer arriving before its manifest in a delta is not lost).
 fn sanitize_parts(
     params: &RepoParams,
     state: &[u8],
-) -> (BTreeMap<String, Manifest>, BTreeMap<String, BranchPointer>) {
+) -> (BTreeMap<String, Manifest>, BTreeMap<String, BranchPointer>, Vec<RepoTombstone>) {
     let mut versions = BTreeMap::new();
     let mut branches = BTreeMap::new();
-    if let Some(s) = decode(state) {
+    let mut tombstones = Vec::new();
+    if let Some(s) = decode_for_merge(state) {
         if s.repo_id.is_empty() || s.repo_id == params.repo_id {
             for (rev, m) in s.versions {
                 if manifest_valid(params, &rev, &m) {
@@ -184,15 +253,31 @@ fn sanitize_parts(
                 }
             }
             branches = s.branches;
+            for (rev, t) in s.tombstones {
+                if tombstone_valid(params, &rev, &t) {
+                    tombstones.push(t);
+                }
+            }
         }
     }
-    (versions, branches)
+    (versions, branches, tombstones)
 }
 
 fn assemble(
     params: &RepoParams,
     versions: BTreeMap<String, Manifest>,
     raw_branches: Vec<(String, BranchPointer)>,
+    raw_tombstones: Vec<RepoTombstone>,
+) -> RepoState {
+    assemble_capped(params, versions, raw_branches, raw_tombstones, MAX_STATE_BYTES)
+}
+
+fn assemble_capped(
+    params: &RepoParams,
+    versions: BTreeMap<String, Manifest>,
+    raw_branches: Vec<(String, BranchPointer)>,
+    raw_tombstones: Vec<RepoTombstone>,
+    cap: usize,
 ) -> RepoState {
     // Filter invalid pointers BEFORE taking the per-branch max, so an
     // unsigned high-counter pointer cannot evict a valid one.
@@ -212,17 +297,34 @@ fn assemble(
         let last = branches.keys().next_back().unwrap().clone();
         branches.remove(&last);
     }
-    RepoState {
+    // Per-rev max by seq-first total order; a tombstone for a version we
+    // do not hold is retained, so the retraction cannot be outrun by the
+    // version arriving later.
+    let mut tombstones: BTreeMap<String, RepoTombstone> = BTreeMap::new();
+    for t in raw_tombstones {
+        match tombstones.get(&t.rev_id) {
+            Some(cur) if repo_tombstone_merge_key(cur) >= repo_tombstone_merge_key(&t) => {}
+            _ => {
+                tombstones.insert(t.rev_id.clone(), t);
+            }
+        }
+    }
+    let mut state = RepoState {
         repo_id: params.repo_id.clone(),
         versions,
         branches,
-        tombstones: BTreeSet::new(), // unsigned in common types: never stored
-    }
+        tombstones,
+    };
+    // G-9: never emit over-cap state. Eviction order documented on
+    // RepoState::trim_to_cap (oldest unreferenced versions first,
+    // tombstones last).
+    state.trim_to_cap(cap);
+    state
 }
 
 fn sanitize(params: &RepoParams, state: &[u8]) -> RepoState {
-    let (versions, branches) = sanitize_parts(params, state);
-    assemble(params, versions, branches.into_iter().collect())
+    let (versions, branches, tombstones) = sanitize_parts(params, state);
+    assemble(params, versions, branches.into_iter().collect(), tombstones)
 }
 
 pub fn validate_state_bytes(params: &[u8], state: &[u8]) -> bool {
@@ -235,8 +337,8 @@ pub fn validate_state_bytes(params: &[u8], state: &[u8]) -> bool {
         return s.repo_id.is_empty() || s.repo_id == params.repo_id;
     }
     s.repo_id == params.repo_id
-        && s.tombstones.is_empty() // unsigned records are rejected
         && s.branches.len() <= MAX_BRANCHES
+        && s.tombstones.iter().all(|(rev, t)| tombstone_valid(&params, rev, t))
         && s.versions.iter().all(|(rev, m)| manifest_valid(&params, rev, m))
         && s.branches
             .iter()
@@ -244,11 +346,17 @@ pub fn validate_state_bytes(params: &[u8], state: &[u8]) -> bool {
 }
 
 /// Merge `delta` (partial/full [`RepoState`], or empty) into `state`.
-/// Invalid manifests/pointers and unsigned tombstones are dropped.
+/// Invalid manifests/pointers/tombstones are dropped; the result is
+/// trimmed to the cap (G-9).
 pub fn update_state_bytes(params: &[u8], state: &[u8], delta: &[u8]) -> Vec<u8> {
+    update_state_bytes_capped(params, state, delta, MAX_STATE_BYTES)
+}
+
+fn update_state_bytes_capped(params: &[u8], state: &[u8], delta: &[u8], cap: usize) -> Vec<u8> {
     let Some(params) = RepoParams::parse(params) else { return Vec::new() };
-    let (mut versions, branches) = sanitize_parts(&params, state);
-    let (delta_versions, delta_branches) = sanitize_parts(&params, delta);
+    let (mut versions, branches, mut tombstones) = sanitize_parts(&params, state);
+    let (delta_versions, delta_branches, delta_tombstones) = sanitize_parts(&params, delta);
+    tombstones.extend(delta_tombstones);
     for (rev, m) in delta_versions {
         // Same rev id = same manifest hash; keep the deterministic winner
         // if contents somehow differ.
@@ -261,8 +369,8 @@ pub fn update_state_bytes(params: &[u8], state: &[u8], delta: &[u8]) -> Vec<u8> 
     }
     let candidates: Vec<(String, BranchPointer)> =
         branches.into_iter().chain(delta_branches).collect();
-    let merged = assemble(&params, versions, candidates);
-    if merged.versions.is_empty() && merged.branches.is_empty() {
+    let merged = assemble_capped(&params, versions, candidates, tombstones, cap);
+    if merged.versions.is_empty() && merged.branches.is_empty() && merged.tombstones.is_empty() {
         Vec::new()
     } else {
         encode_state(&merged)
@@ -283,6 +391,14 @@ pub fn summarize_state_bytes(params: &[u8], state: &[u8]) -> Vec<u8> {
                         (name.clone(), BranchSummary { counter, rev, signature, hash })
                     })
                     .collect(),
+                tombstones: s
+                    .tombstones
+                    .iter()
+                    .map(|(rev, t)| {
+                        let (seq, created_unix, signature, hash) = repo_tombstone_merge_key(t);
+                        (rev.clone(), TombstoneSummary { seq, created_unix, signature, hash })
+                    })
+                    .collect(),
             }
         }
         None => RepoSummary::default(),
@@ -300,7 +416,7 @@ pub fn get_state_delta_bytes(params: &[u8], state: &[u8], summary: &[u8]) -> Vec
         repo_id: params.repo_id.clone(),
         versions: BTreeMap::new(),
         branches: BTreeMap::new(),
-        tombstones: BTreeSet::new(),
+        tombstones: BTreeMap::new(),
     };
     for (rev, m) in ours.versions {
         if !peer.versions.contains(&rev) {
@@ -319,7 +435,19 @@ pub fn get_state_delta_bytes(params: &[u8], state: &[u8], summary: &[u8]) -> Vec
             delta.branches.insert(name, p);
         }
     }
-    if delta.versions.is_empty() && delta.branches.is_empty() {
+    for (rev, t) in ours.tombstones {
+        let needed = match peer.tombstones.get(&rev) {
+            None => true,
+            Some(p) => {
+                repo_tombstone_merge_key(&t)
+                    > (p.seq, p.created_unix, p.signature.clone(), p.hash.clone())
+            }
+        };
+        if needed {
+            delta.tombstones.insert(rev, t);
+        }
+    }
+    if delta.versions.is_empty() && delta.branches.is_empty() && delta.tombstones.is_empty() {
         Vec::new()
     } else {
         encode_state(&delta)
@@ -453,6 +581,7 @@ mod tests {
             card_markdown: "# Tiny".into(),
             tree_root: Manifest::compute_tree_root(&files),
             files,
+            sig_version: SIG_VERSION,
             signature: String::new(),
         };
         m.sign_with(id);
@@ -464,7 +593,7 @@ mod tests {
             repo_id: format!("{}/{}", id.owner_id, slug),
             versions: BTreeMap::new(),
             branches: BTreeMap::new(),
-            tombstones: BTreeSet::new(),
+            tombstones: BTreeMap::new(),
         };
         let mut latest = String::new();
         for m in manifests {
@@ -522,7 +651,7 @@ mod tests {
         let mut s: RepoState = serde_json::from_slice(&good).unwrap();
         s.branches.insert(
             "main".into(),
-            BranchPointer { rev: m1.rev_id(), counter: 99, signature: String::new() },
+            BranchPointer { rev: m1.rev_id(), counter: 99, sig_version: SIG_VERSION, signature: String::new() },
         );
         let unsigned = encode_state(&s);
         assert!(!validate_state_bytes(&params, &unsigned));
@@ -537,12 +666,20 @@ mod tests {
         );
         assert!(!validate_state_bytes(&params, &encode_state(&s)));
 
-        // Unsigned tombstone record.
+        // Unsigned tombstone record (signed shape, blank signature).
         let mut s: RepoState = serde_json::from_slice(&good).unwrap();
-        s.tombstones.insert(m1.rev_id());
+        let mut unsigned_tomb =
+            RepoTombstone::new(&s.repo_id, &m1.rev_id(), "retracted", 5, 1);
+        unsigned_tomb.signature = String::new();
+        s.tombstones.insert(m1.rev_id(), unsigned_tomb);
         let tomb = encode_state(&s);
         assert!(!validate_state_bytes(&params, &tomb));
         assert_eq!(update_state_bytes(&params, &good, &tomb), good);
+        // Legacy unsigned tombstone array: parses, dropped, versions kept.
+        let legacy = format!(
+            "{{\"repo_id\":\"{}\",\"versions\":{{}},\"branches\":{{}},\"tombstones\":[\"{}\"]}}",
+            s.repo_id, m1.rev_id());
+        assert_eq!(update_state_bytes(&params, &good, legacy.as_bytes()), good);
     }
 
     #[test]
@@ -560,4 +697,78 @@ mod tests {
         let delta = get_state_delta_bytes(&params, &ours, &summarize_state_bytes(&params, b""));
         assert_eq!(update_state_bytes(&params, b"", &delta), ours);
     }
+
+    #[test]
+    fn signed_tombstone_retracts_and_undoes() {
+        let id = Identity::generate();
+        let params = RepoParams::new(&id, "tiny").to_bytes();
+        let m1 = manifest(&id, "tiny", None, 1);
+        let good = state_with(&id, "tiny", vec![m1.clone()], 1);
+        let repo_id = format!("{}/tiny", id.owner_id);
+        // Publisher retracts m1; version retained, tombstone recorded.
+        let mut s: RepoState = serde_json::from_slice(&good).unwrap();
+        let tomb = sign_repo_tombstone(&id, &repo_id, &m1.rev_id(), "compromised", 10, 1);
+        s.tombstones.insert(m1.rev_id(), tomb);
+        let retracted = encode_state(&s);
+        assert!(validate_state_bytes(&params, &retracted));
+        let merged = update_state_bytes(&params, &good, &retracted);
+        let merged_state: RepoState = serde_json::from_slice(&merged).unwrap();
+        assert!(merged_state.is_tombstoned(&m1.rev_id()));
+        assert!(merged_state.versions.contains_key(&m1.rev_id()));
+        // Stale good state cannot resurrect (drop the tombstone).
+        assert_eq!(update_state_bytes(&params, &merged, &good), merged);
+        // Undo at higher seq, even with an older timestamp, wins.
+        let mut s2 = merged_state.clone();
+        let undo = sign_repo_tombstone_active(
+            &id, &repo_id, &m1.rev_id(), "compromised", 5, 2, false);
+        s2.tombstones.insert(m1.rev_id(), undo);
+        let undone = update_state_bytes(&params, &merged, &encode_state(&s2));
+        let undone_state: RepoState = serde_json::from_slice(&undone).unwrap();
+        assert!(!undone_state.is_tombstoned(&m1.rev_id()));
+        // Foreign-signed tombstone is dropped.
+        let other = Identity::generate();
+        let mut s3: RepoState = serde_json::from_slice(&good).unwrap();
+        let foreign = sign_repo_tombstone(&other, &repo_id, &m1.rev_id(), "spam", 99, 99);
+        s3.tombstones.insert(m1.rev_id(), foreign);
+        assert!(!validate_state_bytes(&params, &encode_state(&s3)));
+        assert_eq!(update_state_bytes(&params, &good, &encode_state(&s3)), good);
+        // Delta carries tombstones to a peer that lacks them.
+        let delta = get_state_delta_bytes(
+            &params, &retracted, &summarize_state_bytes(&params, &good));
+        assert_eq!(update_state_bytes(&params, &good, &delta), retracted);
+    }
+
+    #[test]
+    fn merge_trims_to_cap_instead_of_wiping() {
+        // G-9 at a small cap (same code path): max-card versions overflow;
+        // branch points at newest, oldest unreferenced evicted first.
+        let id = Identity::generate();
+        let params = RepoParams::new(&id, "tiny").to_bytes();
+        let mut manifests = Vec::new();
+        for i in 0..6u64 {
+            let mut m = manifest(&id, "tiny", None, i + 1);
+            m.card_markdown = "x".repeat(MAX_CARD_MARKDOWN_BYTES);
+            m.message = format!("rev {}", i + 1);
+            m.sign_with(&id);
+            manifests.push(m);
+        }
+        let newest = manifests.last().unwrap().rev_id();
+        let oldest = manifests.first().unwrap().rev_id();
+        let cap = 200 * 1024;
+        let (a, b) = manifests.split_at(3);
+        let sa = state_with(&id, "tiny", a.to_vec(), 0);
+        let sb = state_with(&id, "tiny", b.to_vec(), 1);
+        let ab = update_state_bytes_capped(&params, &sa, &sb, cap);
+        let ba = update_state_bytes_capped(&params, &sb, &sa, cap);
+        assert_eq!(ab, ba);
+        assert!(!ab.is_empty() && ab.len() <= cap);
+        assert!(validate_state_bytes(&params, &ab));
+        assert_eq!(update_state_bytes_capped(&params, &ab, &ab, cap), ab);
+        let merged: RepoState = serde_json::from_slice(&ab).unwrap();
+        assert!(merged.versions.len() < 6);
+        assert!(!merged.versions.contains_key(&oldest));
+        assert!(merged.versions.contains_key(&newest));
+        assert_eq!(merged.branches["main"].rev, newest);
+    }
+
 }

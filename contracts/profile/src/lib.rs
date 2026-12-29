@@ -9,7 +9,7 @@
 //! `summarize_state_bytes`, `get_state_delta_bytes`) carries all logic and
 //! is unit-tested natively; the `#[contract]` impl is a thin wrapper.
 
-use freeharbour_common::{sha256_hex, Identity, ProfileState};
+use freeharbour_common::{sha256_hex, Identity, ProfileState, SIG_VERSION};
 #[cfg(feature = "contract")]
 use freenet_stdlib::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -26,18 +26,23 @@ pub const MAX_BIO_CHARS: usize = 4096;
 pub struct ProfileParams {
     pub owner_id: String,
     pub public_key: String,
+    #[serde(
+        default = "freeharbour_common::default_sig_version",
+        skip_serializing_if = "freeharbour_common::is_default_sig_version"
+    )]
+    pub sig_version: u32,
 }
 
 impl ProfileParams {
     pub fn from_identity(id: &Identity) -> Self {
-        ProfileParams { owner_id: id.owner_id.clone(), public_key: id.public_key.clone() }
+        ProfileParams { owner_id: id.owner_id.clone(), public_key: id.public_key.clone(), sig_version: SIG_VERSION }
     }
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("serializable")
     }
     fn parse(bytes: &[u8]) -> Option<Self> {
         let p: ProfileParams = serde_json::from_slice(bytes).ok()?;
-        owner_id_matches(&p.public_key, &p.owner_id).then_some(p)
+        (p.sig_version == SIG_VERSION && owner_id_matches(&p.public_key, &p.owner_id)).then_some(p)
     }
 }
 
@@ -66,6 +71,7 @@ pub fn sign_profile(
         bio: bio.to_string(),
         version,
         tombstone,
+        sig_version: SIG_VERSION,
         signature: String::new(),
     };
     p.signature = id.sign(&p.unsigned_bytes());
@@ -293,6 +299,7 @@ mod tests {
         let squat = ProfileParams {
             owner_id: "0000000000000000".into(),
             public_key: other.public_key.clone(),
+            sig_version: SIG_VERSION,
         };
         assert!(!validate_state_bytes(&squat.to_bytes(), b""));
     }
@@ -316,6 +323,24 @@ mod tests {
         let big = encode_state(&sign_profile(&id, "Ada", &"x".repeat(4000), 1, false));
         assert!(summarize_state_bytes(&params, &big).len() < big.len() / 4);
     }
+
+    #[test]
+    fn sig_version_defaults_and_unknown_rejected() {
+        let (id, params, v1, _v2) = fixture();
+        // Pre-batch state JSON has no sig_version and still validates.
+        assert!(!String::from_utf8_lossy(&v1).contains("sig_version"));
+        assert!(validate_state_bytes(&params, &v1));
+        // A record claiming an unknown signature version is rejected even
+        // if re-signed, so a future format can't be silently misread.
+        let mut future = sign_profile(&id, "Ada", "bio", 9, false);
+        future.sig_version = 2;
+        future.signature = id.sign(&future.unsigned_bytes());
+        let future = encode_state(&future);
+        assert!(String::from_utf8_lossy(&future).contains("\"sig_version\":2"));
+        assert!(!validate_state_bytes(&params, &future));
+        assert_eq!(update_state_bytes(&params, &v1, &future), v1);
+    }
+
 }
 
 /// Deterministic-contract guard: no randomness source exists in the Freenet

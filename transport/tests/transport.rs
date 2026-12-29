@@ -184,3 +184,22 @@ fn bencode_roundtrip_and_errors() {
     assert!(bdecode(b"5:ab").is_err());
     assert!(Path::new("x").is_relative());
 }
+
+#[cfg(feature = "iroh")]
+#[tokio::test(flavor = "multi_thread")]
+async fn iroh_persistent_store_keeps_endpoint_id() {
+    // G-13: push --seed tickets name the endpoint id; a later `seed`
+    // process with the same store must present the same id.
+    let dir = tempdir("persist");
+    let store = dir.join("iroh-store");
+    let n1 = IrohNode::spawn_local(Some(&store)).await.unwrap();
+    let id1 = n1.endpoint_id();
+    let f = dir.join("w.bin");
+    std::fs::write(&f, b"seeded-bytes").unwrap();
+    let (_info, _ticket) = n1.add_path(&f).await.unwrap();
+    n1.shutdown().await;
+    let n2 = IrohNode::spawn_local(Some(&store)).await.unwrap();
+    assert_eq!(n2.endpoint_id(), id1);
+    n2.shutdown().await;
+    std::fs::remove_dir_all(&dir).ok();
+}

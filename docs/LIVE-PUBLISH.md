@@ -23,8 +23,9 @@ scripts/publish-live.sh --yes
 
 `scripts/publish-live.sh` does, in order:
 
-1. Builds the five contracts for `wasm32-unknown-unknown`
-   (`--features contract`): profile, repo, registry, chunk, curator.
+1. Builds the seven contracts for `wasm32-unknown-unknown`
+   (`--features contract`): profile, repo, registry, chunk, curator,
+   social, pointer.
 2. Generates params + initial states under
    `$FREEHARBOUR_HOME/live-publish/` (default `~/.freeharbour/live-publish/`)
    from the local identity and local registry — see "What gets published".
@@ -60,14 +61,16 @@ means one instance of each type, seeded from local state:
 | `repo-<slug>` | `repo_id`, owner, public key, per publishable listing | signed manifest as the sole version, no branch pointers |
 | `registry-shard-<n>` | `{"shard": n}` for each shard holding a publishable listing (shard 0 if none) | that shard's signed listings |
 | `chunk-tiny-model` | sha256 of `examples/tiny-model/model.safetensors` | the 1,097 placeholder bytes, hex-in-JSON |
-| UI website | `fdev website` signing key `freeharbour` | `ui/dist` static site |
+| `social-<slug>` | per publishable listing | discussions/likes state for that repo |
+| `pointer` | owner public key | signed record naming the shard/curator/social/UI addresses above — **the address clients pin** |
+| UI website | `fdev website` signing key `freeharbour` | `ui/dist` static site + `freeharbour-config.json` (pointer + shard addresses) so the UI reads live contracts, not demo data |
 
 A listing is *publishable* only if every file in its manifest has a
 hex64 sha256 — the registry and repo contracts reject anything else.
-HF-imported listings usually fail this (non-LFS files have no recorded
-sha256), so the script skips them with a loud warning instead of
-publishing a state the contracts would refuse. Fixing that (hash the
-small files at import time) is a CLI change, not a publish-script one.
+HF import hashes small non-LFS files at import time and records HF's
+LFS sha256 for large files, so a typical import is publishable; the
+script still skips (loudly) any listing with an unhashed file instead
+of publishing a state the contracts would refuse.
 
 There are 256 possible registry shards. Day one only shards that hold
 listings get published; publish more shards as listings land in them
@@ -168,19 +171,25 @@ timeout, not a hard block. The proof script retries (default 3). The
 CLI import itself does a single curl with a 30s cap, so a flaky first
 try there just means re-run the import.
 
-Caveat that remains: imported listings carry no sha256 for non-LFS
-files, so they are not yet publishable to the registry/repo contracts
-(see above) and pull marks those files unverified. Hashing small files
-at import time is the fix.
+Update since that proof: import now hashes small non-LFS files at
+import time, so imported listings are normally contract-publishable.
+Any file that still has no recorded sha256 is skipped at publish and
+marked unverified at pull — check the import output before trusting a
+listing.
 
 ## CI
 
 `.github/workflows/ci.yml` runs on push/PR: `cargo test --workspace`,
-WASM builds for every crate under `contracts/`, UI `npm test` +
-`npm run build`, and a check that the tiny-model placeholder regenerates
-byte-identically (`scripts/gen-tiny-model.py --check`). CI never
-publishes anything. `fdev verify-merge` in CI is still a TODO — it
-needs fdev installed in the runner and captured states per contract.
+WASM builds for every crate under `contracts/`, the delegate WASM build
+(`--features delegate`) + its gate tests, UI `npm test` + `npm run
+build`, a tiny-model fixture check, a publish-script **dry-run** job
+(plan + contract ids + UI config from a throwaway identity; starts no
+node, publishes nothing), and `fdev verify-merge` over every instance
+in that plan plus the empty state (all merge laws except the
+report-only `state_idempotence` canonicalization finding — see the
+comment in ci.yml). CI never publishes anything. Note: workflow-file
+changes cannot be pushed with every tool; if a push path rejects
+`.github/workflows/ci.yml`, land it through GitHub directly.
 
 ## Known gaps before this is a launch
 
@@ -190,8 +199,8 @@ needs fdev installed in the runner and captured states per contract.
 - **No branch pointers** on repo instances (same signing reason);
   versions are present and signed, `main` pointer comes with the CLI
   command that signs it.
-- **HF-imported listings are not contract-publishable** until import
-  records sha256 for non-LFS files.
+- **Seed catalogue not imported/seeded.** The 37 models are a list;
+  launch copy must use the real count once they are.
 - **Re-keying**: any WASM change changes every contract key. Record
   keys from `live-publish.json` in the legacy-WASM/pointer registry
   (docs/ARCHITECTURE.md "Upgrades") before announcing, and drill an
@@ -199,6 +208,9 @@ needs fdev installed in the runner and captured states per contract.
 - **Atlas** descriptor/self-submission is still unverified upstream;
   treat listing as a manual ask (River/Matrix curator, freenet.org
   apps page PR), per docs/ARCHITECTURE.md "Discovery".
-- iroh/BitTorrent weight transport, delegate signing, and signed
-  tombstones remain open (DELIVERY.md gaps 2, 4, 5). Live publish does
-  not close them; it makes the registry/UI real while they land.
+- BitTorrent is v1 export only (no download client). The delegate is
+  origin-gated with user confirmation, but it is not registered/
+  published by this script and in-browser publish is not wired; the UI
+  publish form is a draft + CLI pointer. HARBOUR credits have no
+  earning loop. Live publish does not close those; it makes the
+  registry/UI real while they land.

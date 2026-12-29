@@ -5,11 +5,23 @@ Freenet, and it is also the hard part. This document is how moderation
 works without one. It is designed in from v1, because bolting it on later
 is how projects get delisted from Atlas and gateways.
 
+**Status (Dec 29, 2026):** curator verdicts (endorse / hide / flag) are
+signed contract records, and the web UI now enforces the curators you
+follow: hidden listings leave browse/search and are labelled on their
+detail page, endorsed listings sort first, and you can toggle multiple
+curators (the choice persists locally). The UI also honours hash
+blocklist / tombstone fields when a curator state carries them. What
+does **not** exist yet: a public gateway, an abuse-report flow, or
+PoW-gated reporting. Do not open a public gateway until abuse intake
+exists — see gateway duties below. The rest of this document is the
+design those pieces must meet.
+
 ## The model: curator lists, not central removal
 
-- **Curator lists are signed contracts.** A curator publishes lists:
-  featured, recommended, hidden, and a hash blocklist. Anyone can run a
-  curator. Users and gateways pick whose lists to apply.
+- **Curator lists are signed contracts.** A curator publishes per-repo
+  verdicts (endorse / hide / flag, with reasons); blocklist/tombstone
+  records are the design extension for known-bad hashes and removals.
+  Anyone can run a curator. Users and gateways pick whose lists to apply.
 - **The default curator is removable.** The project ships one so the first
   run is sane. It is a default, not a ruler. Remove it and the hub still
   works. Competing curators are a feature.

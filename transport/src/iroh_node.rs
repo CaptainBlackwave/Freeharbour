@@ -3,7 +3,7 @@
 
 use crate::ticket::{BlobInfo, EntryInfo, Ticket, TicketKind};
 use crate::{invalid, list_files, safe_join, sha256_file, sha256_hex, transport, tree_root, Error, Result};
-use iroh::{address_lookup::MemoryLookup, endpoint::presets, protocol::Router, Endpoint, RelayMode};
+use iroh::{address_lookup::MemoryLookup, endpoint::presets, protocol::Router, Endpoint, RelayMode, SecretKey};
 use iroh_blobs::{
     api::Store, format::collection::Collection, store::fs::FsStore, store::mem::MemStore,
     ticket::BlobTicket, BlobFormat, BlobsProtocol, Hash,
@@ -40,6 +40,29 @@ pub struct IrohNode {
     online: bool,
 }
 
+
+/// Load `<store_dir>/endpoint-secret.key` (hex, 0600) or create it.
+fn load_or_create_endpoint_secret(dir: &Path) -> Result<SecretKey> {
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join("endpoint-secret.key");
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        let bytes = hex::decode(raw.trim())
+            .map_err(|_| Error::Invalid(format!("corrupt {}", path.display())))?;
+        let arr: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| Error::Invalid(format!("corrupt {}", path.display())))?;
+        return Ok(SecretKey::from_bytes(&arr));
+    }
+    let sk = SecretKey::generate();
+    std::fs::write(&path, hex::encode(sk.to_bytes()))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(sk)
+}
+
 impl IrohNode {
     pub async fn spawn(store_dir: Option<&Path>) -> Result<Self> {
         Self::spawn_with(NodeConfig {
@@ -62,20 +85,29 @@ impl IrohNode {
 
     pub async fn spawn_with(config: NodeConfig) -> Result<Self> {
         let lookup = MemoryLookup::new();
+        // Persistent endpoint identity when a store dir is given (G-13):
+        // seed tickets minted by `push --seed` name this endpoint id, so
+        // it must survive restarts or every published ticket goes stale
+        // when the seeding process exits. Secret lives in the store dir
+        // (0600), never in a manifest/ticket.
+        let secret = match &config.store_dir {
+            Some(dir) => Some(load_or_create_endpoint_secret(dir)?),
+            None => None,
+        };
         let endpoint = if config.online {
-            Endpoint::builder(presets::N0)
+            let mut builder = Endpoint::builder(presets::N0)
                 .address_lookup(lookup.clone())
-                .proxy_from_env()
-                .bind()
-                .await
+                .proxy_from_env();
+            if let Some(sk) = secret { builder = builder.secret_key(sk); }
+            builder.bind().await
         } else {
-            Endpoint::builder(presets::Minimal)
+            let mut builder = Endpoint::builder(presets::Minimal)
                 .relay_mode(RelayMode::Disabled)
                 .address_lookup(lookup.clone())
                 .bind_addr("127.0.0.1:0")
-                .map_err(|e| Error::Transport(format!("iroh bind_addr: {e}")))?
-                .bind()
-                .await
+                .map_err(|e| Error::Transport(format!("iroh bind_addr: {e}")))?;
+            if let Some(sk) = secret { builder = builder.secret_key(sk); }
+            builder.bind().await
         }
         .map_err(|e| Error::Transport(format!("iroh endpoint bind: {e}")))?;
 

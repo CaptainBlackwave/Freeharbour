@@ -22,3 +22,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signa
 freeharbour-contract-pointer = { path = "../contracts/pointer" }
 freeharbour-contract-repo = { path = "../contracts/repo" }
 freeharbour-contract-curator = { path = "../contracts/curator" }
+freeharbour-contract-registry = { path = "../contracts/registry" }
+# G-1: native node WebSocket client (same stdlib version as contracts).
+freenet-stdlib = { version = "0.12.4", features = ["net"] }
+tokio-tungstenite = "0.27"
+# G-12: encrypted key export, delegate-compatible crypto.
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+rand = { workspace = true }

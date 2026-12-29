@@ -25,18 +25,25 @@ pub const MAX_STATE_BYTES: usize = 2 * CHUNK_SIZE + 4096;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChunkParams {
     pub sha256: String,
+    /// Encoding version (1 = hex-in-JSON); omitted at 1 so existing
+    /// params bytes/keys are unchanged. A binary encoding bumps this.
+    #[serde(
+        default = "freeharbour_common::default_sig_version",
+        skip_serializing_if = "freeharbour_common::is_default_sig_version"
+    )]
+    pub version: u32,
 }
 
 impl ChunkParams {
     pub fn for_data(data: &[u8]) -> Self {
-        ChunkParams { sha256: freeharbour_common::sha256_hex(data) }
+        ChunkParams { sha256: freeharbour_common::sha256_hex(data), version: freeharbour_common::SIG_VERSION }
     }
     pub fn to_bytes(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("serializable")
     }
     fn parse(bytes: &[u8]) -> Option<Self> {
         let p: ChunkParams = serde_json::from_slice(bytes).ok()?;
-        is_hex64(&p.sha256).then_some(p)
+        (is_hex64(&p.sha256) && p.version == freeharbour_common::SIG_VERSION).then_some(p)
     }
 }
 
@@ -258,5 +265,16 @@ mod tests {
         assert!(get_state_delta_bytes(&params, &s, &summary).is_empty());
         // We hold nothing: nothing to send.
         assert!(get_state_delta_bytes(&params, b"", &summarize_state_bytes(&params, b"")).is_empty());
+    }
+
+    #[test]
+    fn params_version_defaults_and_unknown_rejected() {
+        let params = ChunkParams::for_data(b"hello chunk");
+        // v1 params serialize exactly as before (no version slot).
+        assert!(!String::from_utf8_lossy(&params.to_bytes()).contains("version"));
+        let legacy = format!("{{\"sha256\":\"{}\"}}", params.sha256).into_bytes();
+        assert!(validate_state_bytes(&legacy, &make_state(b"hello chunk")));
+        let future = format!("{{\"sha256\":\"{}\",\"version\":2}}", params.sha256).into_bytes();
+        assert!(!validate_state_bytes(&future, b""));
     }
 }

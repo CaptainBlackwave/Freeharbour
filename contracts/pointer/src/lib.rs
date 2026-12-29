@@ -34,7 +34,7 @@
 //! Pure byte-level core first (unit-tested natively), thin `#[contract]`
 //! wrapper at the bottom.
 
-use freeharbour_common::{canonical, sha256_hex, verify, Identity};
+use freeharbour_common::{canonical, sha256_hex, verify, Identity, SIG_VERSION};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -44,6 +44,9 @@ use freenet_stdlib::prelude::*;
 /// Hard cap on serialized state. A pointer is tiny; keep state << 4 MiB.
 /// (256 registry shards + 256 legacy entries fit comfortably inside this.)
 pub const MAX_STATE_BYTES: usize = 256 * 1024;
+/// Merge inputs larger than the cap are decoded (to this bound) and
+/// trimmed instead of sanitizing to empty (G-9).
+pub const MAX_MERGE_INPUT_BYTES: usize = 4 * MAX_STATE_BYTES;
 pub const MAX_REGISTRY_SHARDS: usize = 1024;
 pub const MAX_LEGACY_ADDRESSES: usize = 256;
 pub const MAX_ADDRESS_CHARS: usize = 256;
@@ -111,6 +114,13 @@ pub struct PointerRecord {
     /// Human note about this update, e.g. "registry re-keyed for v0.3".
     #[serde(default)]
     pub note: String,
+    /// Signature format version (G-17); omitted at 1 so existing signed
+    /// records and this contract's pinned key are unaffected.
+    #[serde(
+        default = "freeharbour_common::default_sig_version",
+        skip_serializing_if = "freeharbour_common::is_default_sig_version"
+    )]
+    pub sig_version: u32,
     /// Hex ed25519 signature over [`PointerRecord::unsigned_bytes`].
     #[serde(default)]
     pub signature: String,
@@ -132,6 +142,8 @@ impl PointerRecord {
             ui_address: &'a str,
             legacy_addresses: &'a [String],
             note: &'a str,
+            #[serde(skip_serializing_if = "freeharbour_common::is_default_sig_version")]
+            sig_version: u32,
         }
         canonical(&Unsigned {
             domain: RECORD_DOMAIN,
@@ -144,11 +156,13 @@ impl PointerRecord {
             ui_address: &self.ui_address,
             legacy_addresses: &self.legacy_addresses,
             note: &self.note,
+            sig_version: self.sig_version,
         })
     }
 
     pub fn verify(&self) -> bool {
-        !self.signature.is_empty()
+        self.sig_version == SIG_VERSION
+            && !self.signature.is_empty()
             && verify(&self.public_key, &self.unsigned_bytes(), &self.signature)
     }
 }
@@ -159,24 +173,36 @@ impl PointerRecord {
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct LegacyEntry {
     pub address: String,
+    #[serde(
+        default = "freeharbour_common::default_sig_version",
+        skip_serializing_if = "freeharbour_common::is_default_sig_version"
+    )]
+    pub sig_version: u32,
     pub signature: String,
 }
 
 /// Canonical bytes a legacy-entry signature covers.
 pub fn legacy_unsigned_bytes(public_key: &str, address: &str) -> Vec<u8> {
+    legacy_unsigned_bytes_v(public_key, address, SIG_VERSION)
+}
+
+fn legacy_unsigned_bytes_v(public_key: &str, address: &str, sig_version: u32) -> Vec<u8> {
     #[derive(Serialize)]
     struct Unsigned<'a> {
         domain: &'a str,
         public_key: &'a str,
         address: &'a str,
+        #[serde(skip_serializing_if = "freeharbour_common::is_default_sig_version")]
+        sig_version: u32,
     }
-    canonical(&Unsigned { domain: LEGACY_DOMAIN, public_key, address })
+    canonical(&Unsigned { domain: LEGACY_DOMAIN, public_key, address, sig_version })
 }
 
 /// Sign one legacy address for clients (CLI/delegate).
 pub fn sign_legacy_entry(id: &Identity, address: &str) -> LegacyEntry {
     LegacyEntry {
         address: address.to_string(),
+        sig_version: SIG_VERSION,
         signature: id.sign(&legacy_unsigned_bytes(&id.public_key, address)),
     }
 }
@@ -243,6 +269,7 @@ pub fn sign_pointer(id: &Identity, update: PointerUpdate) -> PointerState {
         ui_address: update.ui_address,
         legacy_addresses,
         note: update.note,
+        sig_version: SIG_VERSION,
         signature: String::new(),
     };
     record.signature = id.sign(&record.unsigned_bytes());
@@ -320,10 +347,11 @@ fn record_valid(params: &PointerParams, r: &PointerRecord) -> bool {
 
 fn legacy_entry_valid(params: &PointerParams, e: &LegacyEntry) -> bool {
     valid_address(&e.address, false)
+        && e.sig_version == SIG_VERSION
         && !e.signature.is_empty()
         && verify(
             &params.public_key,
-            &legacy_unsigned_bytes(&params.public_key, &e.address),
+            &legacy_unsigned_bytes_v(&params.public_key, &e.address, e.sig_version),
             &e.signature,
         )
 }
@@ -341,7 +369,14 @@ fn merge_key(r: &PointerRecord) -> (u64, String, String) {
 /// the merged legacy union, not here.
 fn sanitize(params: &PointerParams, state: &[u8]) -> PointerState {
     let mut out = PointerState::default();
-    if let Some(s) = parse_state(state) {
+    let parsed = if state.is_empty() {
+        Some(PointerState::default())
+    } else if state.len() <= MAX_MERGE_INPUT_BYTES {
+        serde_json::from_slice(state).ok()
+    } else {
+        None
+    };
+    if let Some(s) = parsed {
         let mut by_address: BTreeMap<String, String> = BTreeMap::new();
         for e in s.legacy {
             if legacy_entry_valid(params, &e) {
@@ -358,11 +393,42 @@ fn sanitize(params: &PointerParams, state: &[u8]) -> PointerState {
         out.legacy = by_address
             .into_iter()
             .take(MAX_LEGACY_ADDRESSES)
-            .map(|(address, signature)| LegacyEntry { address, signature })
+            .map(|(address, signature)| LegacyEntry { address, sig_version: SIG_VERSION, signature })
             .collect();
         out.record = s.record.filter(|r| record_valid(params, r));
     }
     out
+}
+
+/// Deterministic trim-to-cap (G-9): evict legacy entries the record does
+/// not reference (largest address first); if the signed record alone
+/// still overflows it cannot be partially trimmed without breaking its
+/// signature, so it is dropped and legacy entries are evicted largest
+/// first. Never emits over-cap state.
+fn trim_to_cap(mut state: PointerState) -> PointerState {
+    if encode_state(&state).len() <= MAX_STATE_BYTES {
+        return state;
+    }
+    let referenced: BTreeSet<String> = state.record.as_ref()
+        .map(|r| r.legacy_addresses.iter().cloned().collect())
+        .unwrap_or_default();
+    let mut unreferenced: Vec<LegacyEntry> = state.legacy.iter()
+        .filter(|e| !referenced.contains(&e.address)).cloned().collect();
+    unreferenced.sort_by(|a, b| b.address.cmp(&a.address));
+    for e in unreferenced {
+        if encode_state(&state).len() <= MAX_STATE_BYTES { break; }
+        state.legacy.remove(&e);
+    }
+    if encode_state(&state).len() > MAX_STATE_BYTES {
+        state.record = None;
+    }
+    while encode_state(&state).len() > MAX_STATE_BYTES {
+        match state.legacy.iter().max_by(|a, b| a.address.cmp(&b.address)).cloned() {
+            Some(e) => { state.legacy.remove(&e); }
+            None => break,
+        }
+    }
+    state
 }
 
 /// Drop the record if its signed legacy list is not covered by the legacy
@@ -374,7 +440,7 @@ fn canonicalize(mut state: PointerState) -> PointerState {
             state.record = None;
         }
     }
-    state
+    trim_to_cap(state)
 }
 
 pub fn validate_state_bytes(params: &[u8], state: &[u8]) -> bool {
@@ -422,7 +488,7 @@ pub fn update_state_bytes(params: &[u8], state: &[u8], delta: &[u8]) -> Vec<u8> 
     let legacy: BTreeSet<LegacyEntry> = by_address
         .into_iter()
         .take(MAX_LEGACY_ADDRESSES)
-        .map(|(address, signature)| LegacyEntry { address, signature })
+        .map(|(address, signature)| LegacyEntry { address, sig_version: SIG_VERSION, signature })
         .collect();
     let covered: BTreeSet<&str> = legacy.iter().map(|e| e.address.as_str()).collect();
     let eligible = |r: &PointerRecord| {
@@ -433,7 +499,7 @@ pub fn update_state_bytes(params: &[u8], state: &[u8], delta: &[u8]) -> Vec<u8> 
         .flatten()
         .filter(eligible)
         .max_by_key(merge_key);
-    encode_state(&PointerState { record, legacy })
+    encode_state(&trim_to_cap(PointerState { record, legacy }))
 }
 
 pub fn summarize_state_bytes(params: &[u8], state: &[u8]) -> Vec<u8> {
@@ -756,5 +822,29 @@ mod tests {
         let merged = parse_state(&update_state_bytes(&params, &s2, &delta)).unwrap();
         assert_eq!(merged.record.as_ref().unwrap().sequence, 2);
         assert!(merged.legacy_addresses().contains(&"legacy-z".to_string()));
+    }
+
+    #[test]
+    fn oversized_record_trims_instead_of_wiping() {
+        // G-9: a record with 1024 max-length shard addresses overflows
+        // the cap; merge must emit valid under-cap state (legacy kept,
+        // oversized signed record dropped), never over-cap bytes.
+        let id = Identity::generate();
+        let params = PointerParams::from_identity(&id).to_bytes();
+        let mut u = update(1, &["legacy-a"]);
+        u.registry_shards = (0..MAX_REGISTRY_SHARDS)
+            .map(|i| (i.to_string(), format!("{}-{i}", "a".repeat(250))))
+            .collect();
+        let big = encode_state(&sign_pointer(&id, u));
+        assert!(big.len() > MAX_STATE_BYTES);
+        assert!(!validate_state_bytes(&params, &big));
+        let merged = update_state_bytes(&params, b"", &big);
+        assert!(!merged.is_empty() && merged.len() <= MAX_STATE_BYTES);
+        assert!(validate_state_bytes(&params, &merged));
+        let state = parse_state(&merged).unwrap();
+        assert!(state.legacy_addresses().contains(&"legacy-a".to_string()));
+        // sig_version slot: omitted at v1 in record + legacy JSON.
+        let (_id, _p, s1, _s2) = fixture();
+        assert!(!String::from_utf8_lossy(&s1).contains("sig_version"));
     }
 }

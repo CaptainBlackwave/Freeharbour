@@ -18,13 +18,25 @@
 //! no plaintext export; `import_secret_hex` exists only to migrate an
 //! existing raw secret in.
 //!
-//! SECURITY TODO before production use: the wrapper currently answers
-//! any origin. `sign` / `export` / `import` / `remove` must be gated
-//! behind user confirmation (`OutboundDelegateMsg::RequestUserInput`)
-//! and/or an origin allowlist, or any web app that can message this
-//! delegate can get signatures and an encrypted key export. The core
-//! handler is origin-agnostic so that gate can be added in the wrapper
-//! without changing the protocol.
+//! SECURITY GATE (G-4): the wrapper answers **only** allowlisted origins
+//! and requires explicit user confirmation for sensitive operations.
+//! The allowlist comes from the delegate parameters (JSON:
+//! `{"allowed_origins":["webapp:<contract-instance-id>", ...]}`; a bare
+//! instance id is treated as a web-app origin, `delegate:<key>` allows a
+//! calling delegate). Empty or unparseable parameters mean an empty
+//! allowlist: every request is denied. That is deliberate — the Freeharbour
+//! UI contract id is only known once the UI is published, so the operator
+//! registers the delegate with that id in its parameters; until then the
+//! delegate signs for nobody. `sign` / `export` / `import` /
+//! `import_secret` / `remove` additionally go through
+//! `OutboundDelegateMsg::RequestUserInput`: the request is stashed as a
+//! single pending confirmation in the delegate secret store and only runs
+//! if the user picks "approve" for that exact request id. All other ops
+//! (including `generate` / `set_active` / `list_keys`) still require an
+//! allowlisted origin, so a foreign web app cannot even enumerate keys.
+//! [`handle_request`] itself stays an ungated pure core for native tests
+//! and local use; anything reachable from the network must go through
+//! [`handle_gated_request`] + [`handle_confirmation`], as the wrapper does.
 //!
 //! Randomness: native = OS RNG; wasm + `delegate` feature = Freenet host
 //! RNG (registered as the getrandom backend, so `Identity::generate`
@@ -513,6 +525,153 @@ fn dispatch(state: &mut Option<Keyring>, req: Request) -> std::result::Result<se
     }
 }
 
+
+// ---- origin allowlist + user-confirmation gate (G-4) ----
+
+/// Ops that need explicit user confirmation on top of an allowlisted
+/// origin: anything that produces a signature, reveals an (encrypted) key
+/// export, replaces/imports key material, or destroys a key.
+pub const SENSITIVE_OPS: [&str; 5] = ["sign", "export", "import", "import_secret", "remove"];
+
+/// Delegate configuration, parsed from the delegate parameters.
+/// Parameters are JSON: `{"allowed_origins": ["webapp:<instance-id>",
+/// "delegate:<delegate-key>", "<bare-instance-id>"]}`. Anything else
+/// (empty params, bad JSON, wrong shape) yields an empty allowlist,
+/// which denies every request — deny by default, never fail open.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DelegateConfig {
+    #[serde(default)]
+    pub allowed_origins: Vec<String>,
+}
+
+impl DelegateConfig {
+    pub fn from_params(params: &[u8]) -> Self {
+        if params.is_empty() {
+            return Self::default();
+        }
+        serde_json::from_slice(params).unwrap_or_default()
+    }
+
+    /// Is `origin` (as formatted by the wrapper: `webapp:<id>` or
+    /// `delegate:<key>`) on the allowlist? `None` (unattested origin)
+    /// is never allowed.
+    pub fn allows(&self, origin: Option<&str>) -> bool {
+        let Some(origin) = origin else { return false };
+        self.allowed_origins.iter().any(|entry| {
+            let entry = entry.trim();
+            entry == origin
+                || origin.strip_prefix("webapp:").is_some_and(|id| entry == id)
+        })
+    }
+}
+
+/// A sensitive request waiting for the user's approve/deny. Stored by the
+/// wrapper in the delegate secret store (same trust domain as the
+/// keyring); exactly one may be pending — a new sensitive request
+/// replaces the old one, which then can never run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PendingConfirmation {
+    pub request_id: u32,
+    pub origin: String,
+    pub op: String,
+    /// Hex of the original JSON request payload.
+    pub payload_hex: String,
+}
+
+/// Outcome of [`handle_gated_request`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GateOutcome {
+    /// Answer the caller with these JSON response bytes now.
+    Response(Vec<u8>),
+    /// Do not run anything yet: ask the user (wrapper emits
+    /// `RequestUserInput` with approve/deny choices) and stash the
+    /// returned [`PendingConfirmation`].
+    NeedsConfirmation(PendingConfirmation),
+}
+
+fn error_response(msg: &str) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({ "ok": false, "error": msg }))
+        .expect("serializable")
+}
+
+/// The `op` field of a JSON request payload, if it parses as one.
+pub fn request_op(payload: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    v.get("op")?.as_str().map(str::to_string)
+}
+
+/// Network-facing entry point. Denies non-allowlisted origins outright
+/// (state untouched), defers sensitive ops to user confirmation, and
+/// runs everything else through [`handle_request`]. `request_id` is
+/// chosen by the wrapper (monotonic counter) and echoed back in the
+/// pending confirmation so a stale approval cannot run a newer request.
+pub fn handle_gated_request(
+    state: &mut Option<Keyring>,
+    config: &DelegateConfig,
+    origin: Option<&str>,
+    payload: &[u8],
+    request_id: u32,
+) -> GateOutcome {
+    if !config.allows(origin) {
+        return GateOutcome::Response(error_response(
+            "origin not allowlisted for this delegate",
+        ));
+    }
+    let origin = origin.expect("allowed implies Some");
+    match request_op(payload) {
+        Some(op) if SENSITIVE_OPS.contains(&op.as_str()) => {
+            GateOutcome::NeedsConfirmation(PendingConfirmation {
+                request_id,
+                origin: origin.to_string(),
+                op,
+                payload_hex: hex::encode(payload),
+            })
+        }
+        _ => GateOutcome::Response(handle_request(state, payload)),
+    }
+}
+
+/// Complete a pending confirmation. Runs the stashed request only if the
+/// user approved, the request id matches the pending one, and the origin
+/// is *still* allowlisted (parameters may have changed since). Every
+/// other path is a denial and leaves state untouched.
+pub fn handle_confirmation(
+    state: &mut Option<Keyring>,
+    config: &DelegateConfig,
+    pending: &PendingConfirmation,
+    request_id: u32,
+    approved: bool,
+) -> Vec<u8> {
+    if request_id != pending.request_id {
+        return error_response("confirmation does not match the pending request");
+    }
+    if !approved {
+        return error_response("user declined the request");
+    }
+    if !config.allows(Some(&pending.origin)) {
+        return error_response("origin no longer allowlisted for this delegate");
+    }
+    let Ok(payload) = hex::decode(&pending.payload_hex) else {
+        return error_response("pending request is corrupt");
+    };
+    // Re-check the op is still the sensitive op that was confirmed, so a
+    // tampered stash cannot smuggle a different operation past the user.
+    if request_op(&payload).as_deref() != Some(pending.op.as_str()) {
+        return error_response("pending request does not match the confirmed operation");
+    }
+    handle_request(state, &payload)
+}
+
+/// Human-readable confirmation prompt for a pending request. Contains no
+/// secret material: op + origin only (never payloads/passphrases).
+pub fn confirmation_message(pending: &PendingConfirmation) -> String {
+    format!(
+        "Freeharbour delegate: allow '{}' requested by {}? \
+         Approving lets that app use your Freeharbour signing key for this one request.",
+        pending.op, pending.origin
+    )
+}
+
 // ---- Freenet delegate wrapper ----
 
 /// Secret-store key under which the serialized keyring lives.
@@ -520,35 +679,122 @@ pub const KEYRING_SECRET_KEY: &[u8] = b"freeharbour/keyring/v1";
 
 pub struct Delegate;
 
+/// Secret-store key for the single pending user confirmation.
+pub const PENDING_SECRET_KEY: &[u8] = b"freeharbour/pending-confirmation/v1";
+/// Secret-store key for the monotonic confirmation request-id counter.
+pub const COUNTER_SECRET_KEY: &[u8] = b"freeharbour/confirmation-counter/v1";
+
+#[cfg(feature = "delegate")]
+fn origin_string(origin: &Option<MessageOrigin>) -> Option<String> {
+    match origin {
+        Some(MessageOrigin::WebApp(id)) => Some(format!("webapp:{}", id.encode())),
+        Some(MessageOrigin::Delegate(key)) => Some(format!("delegate:{}", key.encode())),
+        _ => None, // unattested or future origin kinds: never allowlisted
+    }
+}
+
+#[cfg(feature = "delegate")]
+fn load_state(ctx: &DelegateCtx) -> Option<Keyring> {
+    ctx.get_secret(KEYRING_SECRET_KEY)
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
+#[cfg(feature = "delegate")]
+fn save_state(ctx: &mut DelegateCtx, state: &Option<Keyring>) {
+    match state {
+        Some(keyring) if !keyring.keys.is_empty() => {
+            ctx.set_secret(
+                KEYRING_SECRET_KEY,
+                &serde_json::to_vec(keyring).expect("serializable"),
+            );
+        }
+        _ => { ctx.remove_secret(KEYRING_SECRET_KEY); }
+    }
+}
+
 #[cfg(feature = "delegate")]
 #[delegate]
 impl DelegateInterface for Delegate {
     fn process(
         ctx: &mut DelegateCtx,
-        _params: Parameters<'static>,
-        _origin: Option<MessageOrigin>,
+        params: Parameters<'static>,
+        origin: Option<MessageOrigin>,
         message: InboundDelegateMsg,
     ) -> std::result::Result<Vec<OutboundDelegateMsg>, DelegateError> {
-        // TODO(security): gate sign/export/import/remove on user
-        // confirmation / origin before production (see crate docs).
-        let InboundDelegateMsg::ApplicationMessage(app) = message else {
-            return Ok(vec![]); // no user-input flow yet
-        };
-        let mut state: Option<Keyring> = ctx
-            .get_secret(KEYRING_SECRET_KEY)
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
-        let response = handle_request(&mut state, &app.payload);
-        match &state {
-            Some(keyring) if !keyring.keys.is_empty() => {
-                ctx.set_secret(KEYRING_SECRET_KEY, &serde_json::to_vec(keyring).expect("serializable"));
+        let config = DelegateConfig::from_params(params.as_ref());
+        match message {
+            InboundDelegateMsg::ApplicationMessage(app) => {
+                let origin = origin_string(&origin);
+                // Monotonic request id so a stale approval can never be
+                // replayed against a newer pending request.
+                let counter = ctx
+                    .get_secret(COUNTER_SECRET_KEY)
+                    .and_then(|b| b.try_into().ok())
+                    .map(u32::from_le_bytes)
+                    .unwrap_or(0)
+                    .wrapping_add(1);
+                ctx.set_secret(COUNTER_SECRET_KEY, &counter.to_le_bytes());
+                let mut state = load_state(ctx);
+                match handle_gated_request(
+                    &mut state,
+                    &config,
+                    origin.as_deref(),
+                    &app.payload,
+                    counter,
+                ) {
+                    GateOutcome::Response(response) => {
+                        save_state(ctx, &state);
+                        Ok(vec![OutboundDelegateMsg::ApplicationMessage(
+                            ApplicationMessage::new(response),
+                        )])
+                    }
+                    GateOutcome::NeedsConfirmation(pending) => {
+                        let prompt = confirmation_message(&pending);
+                        ctx.set_secret(
+                            PENDING_SECRET_KEY,
+                            &serde_json::to_vec(&pending).expect("serializable"),
+                        );
+                        let message = NotificationMessage::try_from(
+                            &serde_json::json!({ "msg": prompt }),
+                        )
+                        .map_err(|_| DelegateError::Other("bad notification".into()))?;
+                        Ok(vec![OutboundDelegateMsg::RequestUserInput(
+                            UserInputRequest {
+                                request_id: pending.request_id,
+                                message,
+                                responses: vec![
+                                    ClientResponse::new(b"approve".to_vec()),
+                                    ClientResponse::new(b"deny".to_vec()),
+                                ],
+                            },
+                        )])
+                    }
+                }
             }
-            _ => {
-                ctx.remove_secret(KEYRING_SECRET_KEY);
+            InboundDelegateMsg::UserResponse(resp) => {
+                let pending: Option<PendingConfirmation> = ctx
+                    .get_secret(PENDING_SECRET_KEY)
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+                // One shot: whatever the answer, the pending request is gone.
+                ctx.remove_secret(PENDING_SECRET_KEY);
+                let mut state = load_state(ctx);
+                let response = match pending {
+                    Some(pending) => handle_confirmation(
+                        &mut state,
+                        &config,
+                        &pending,
+                        resp.request_id,
+                        resp.response.bytes() == b"approve",
+                    ),
+                    None => error_response("no pending request to confirm"),
+                };
+                save_state(ctx, &state);
+                Ok(vec![OutboundDelegateMsg::ApplicationMessage(
+                    ApplicationMessage::new(response),
+                )])
             }
+            _ => Ok(vec![]),
         }
-        Ok(vec![OutboundDelegateMsg::ApplicationMessage(
-            ApplicationMessage::new(response),
-        )])
     }
 }
 
@@ -763,5 +1009,124 @@ mod tests {
         assert_eq!(r["ok"], false);
         let r = call(&mut fresh, serde_json::json!({"op": "generate", "label": "main"}));
         assert_eq!(r["ok"], false); // duplicate label refused
+    }
+
+    // ---- G-4 gate tests ----
+
+    fn gated(
+        state: &mut Option<Keyring>,
+        config: &DelegateConfig,
+        origin: Option<&str>,
+        req: serde_json::Value,
+        id: u32,
+    ) -> GateOutcome {
+        handle_gated_request(state, config, origin, req.to_string().as_bytes(), id)
+    }
+    fn response_json(outcome: GateOutcome) -> serde_json::Value {
+        match outcome {
+            GateOutcome::Response(bytes) => serde_json::from_slice(&bytes).unwrap(),
+            GateOutcome::NeedsConfirmation(p) => {
+                panic!("expected response, got confirmation for {}", p.op)
+            }
+        }
+    }
+
+    #[test]
+    fn foreign_and_missing_origins_are_denied_everything() {
+        let config = DelegateConfig::from_params(
+            br#"{"allowed_origins":["webapp:FreeharbourUiId","delegate:SomeDelegateKey"]}"#,
+        );
+        let mut state: Option<Keyring> = None;
+        for origin in [None, Some("webapp:EvilAppId"), Some("delegate:EvilKey"), Some("")] {
+            for req in [
+                serde_json::json!({"op": "status"}),
+                serde_json::json!({"op": "generate", "label": "main"}),
+                serde_json::json!({"op": "sign", "label": null, "message_hex": "abcd"}),
+                serde_json::json!({"op": "export", "passphrase": "pw"}),
+                serde_json::json!({"op": "remove", "label": "main"}),
+            ] {
+                let r = response_json(gated(&mut state, &config, origin, req, 1));
+                assert_eq!(r["ok"], false, "origin {origin:?} must be denied");
+                assert!(r["error"].as_str().unwrap().contains("allowlisted"));
+            }
+        }
+        assert!(state.is_none(), "denied requests must not create state");
+        // Empty / garbage params = empty allowlist = deny even the UI id.
+        for params in [&b""[..], b"not json", br#"{"allowed_origins":"oops"}"#, b"{}"] {
+            let cfg = DelegateConfig::from_params(params);
+            assert!(!cfg.allows(Some("webapp:FreeharbourUiId")));
+        }
+        // Bare instance id entry matches the webapp origin; delegate entry exact.
+        let cfg = DelegateConfig::from_params(br#"{"allowed_origins":["FreeharbourUiId"]}"#);
+        assert!(cfg.allows(Some("webapp:FreeharbourUiId")));
+        assert!(!cfg.allows(Some("delegate:FreeharbourUiId")));
+        assert!(config.allows(Some("delegate:SomeDelegateKey")));
+    }
+
+    #[test]
+    fn sensitive_ops_need_confirmation_and_only_run_when_approved() {
+        let config = DelegateConfig::from_params(br#"{"allowed_origins":["webapp:UiId"]}"#);
+        let ui = Some("webapp:UiId");
+        let mut state: Option<Keyring> = None;
+        // Non-sensitive ops run immediately for the allowlisted UI.
+        let r = response_json(gated(
+            &mut state, &config, ui,
+            serde_json::json!({"op": "generate", "label": "main"}), 1,
+        ));
+        assert_eq!(r["ok"], true);
+        let public_key = r["key"]["public_key"].as_str().unwrap().to_string();
+
+        for (id, req) in [
+            (2, serde_json::json!({"op": "sign", "label": null,
+                                   "message_hex": hex::encode(b"hi")})),
+            (3, serde_json::json!({"op": "export", "passphrase": "pw12345"})),
+            (4, serde_json::json!({"op": "remove", "label": "main"})),
+            (5, serde_json::json!({"op": "import_secret", "label": "x",
+                                   "secret_hex": "00".repeat(32)})),
+            (6, serde_json::json!({"op": "import", "passphrase": "pw", "export": "{}"})),
+        ] {
+            let outcome = gated(&mut state, &config, ui, req, id);
+            assert!(
+                matches!(outcome, GateOutcome::NeedsConfirmation(_)),
+                "sensitive op must defer to confirmation"
+            );
+        }
+        // Nothing ran: key still there, no export produced.
+        assert_eq!(state.as_ref().unwrap().public_keys().len(), 1);
+
+        // Approve the sign: runs, signature verifies.
+        let pending = match gated(
+            &mut state, &config, ui,
+            serde_json::json!({"op": "sign", "label": null,
+                               "message_hex": hex::encode(b"hi")}), 7,
+        ) {
+            GateOutcome::NeedsConfirmation(p) => p,
+            _ => panic!("expected confirmation"),
+        };
+        assert!(confirmation_message(&pending).contains("sign"));
+        assert!(!confirmation_message(&pending).contains("pw"));
+        // Wrong request id and denial both refuse, state untouched.
+        let r: serde_json::Value = serde_json::from_slice(
+            &handle_confirmation(&mut state, &config, &pending, 99, true)).unwrap();
+        assert_eq!(r["ok"], false);
+        let r: serde_json::Value = serde_json::from_slice(
+            &handle_confirmation(&mut state, &config, &pending, 7, false)).unwrap();
+        assert_eq!(r["ok"], false);
+        // Correct approval runs exactly that request.
+        let r: serde_json::Value = serde_json::from_slice(
+            &handle_confirmation(&mut state, &config, &pending, 7, true)).unwrap();
+        assert_eq!(r["ok"], true);
+        assert!(verify(&public_key, b"hi", r["signature"].as_str().unwrap()));
+        // Approval after the origin leaves the allowlist is refused.
+        let empty = DelegateConfig::default();
+        let r: serde_json::Value = serde_json::from_slice(
+            &handle_confirmation(&mut state, &empty, &pending, 7, true)).unwrap();
+        assert_eq!(r["ok"], false);
+        // Tampered stash (op swapped) is refused.
+        let mut tampered = pending.clone();
+        tampered.op = "export".into();
+        let r: serde_json::Value = serde_json::from_slice(
+            &handle_confirmation(&mut state, &config, &tampered, 7, true)).unwrap();
+        assert_eq!(r["ok"], false);
     }
 }
