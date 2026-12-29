@@ -31,7 +31,8 @@
 // canonical signed listing + contract update in-page is not implemented,
 // so signAndPublish() reports that plainly instead of faking success.
 
-export const FREENET_WS_URL = 'ws://127.0.0.1:7509';
+export const FREENET_WS_URL =
+  'ws://127.0.0.1:7509/v1/contract/command?encodingProtocol=native';
 
 // ---------- base58 (Bitcoin alphabet, as freenet-stdlib encodes ids) ----------
 const B58 = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
