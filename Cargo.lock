@@ -999,6 +999,9 @@ name = "freeharbour-cli"
 version = "0.1.0"
 dependencies = [
  "freeharbour-common",
+ "freeharbour-contract-curator",
+ "freeharbour-contract-pointer",
+ "freeharbour-contract-repo",
  "freeharbour-transport",
  "hex",
  "serde",
@@ -1032,6 +1035,17 @@ dependencies = [
 
 [[package]]
 name = "freeharbour-contract-curator"
+version = "0.1.0"
+dependencies = [
+ "freeharbour-common",
+ "freenet-stdlib",
+ "getrandom 0.2.17",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "freeharbour-contract-pointer"
 version = "0.1.0"
 dependencies = [
  "freeharbour-common",

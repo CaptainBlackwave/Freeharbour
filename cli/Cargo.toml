@@ -19,3 +19,6 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 freeharbour-transport = { path = "../transport" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "signal"] }
+freeharbour-contract-pointer = { path = "../contracts/pointer" }
+freeharbour-contract-repo = { path = "../contracts/repo" }
+freeharbour-contract-curator = { path = "../contracts/curator" }

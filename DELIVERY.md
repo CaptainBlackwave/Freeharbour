@@ -144,3 +144,19 @@ No public announcements made.
 4. Chunk hex-in-JSON (2x); binary encoding v2.
 5. Domain/handles still Christian's to grab.
 6. Launch posts drafts only. No token sale without counsel.
+
+## v0.3 — pointer contract + gap audit (Dec 29, 2026)
+- Pointer contract (`contracts/pointer/`): owner-signed stable signpost,
+  LWW by sequence, individually-signed legacy union, forgery rejected.
+  7 tests, release WASM 391,179 B, `fdev verify-merge` 120/120 held.
+- CLI: `pointer sign|params|show`, `sign-profile`, `sign-curator`,
+  `sign-branch` (secret never leaves CLI).
+- publish-live.sh: builds in dry-run too, includes social + pointer,
+  signed profile/curator/repo-main states, pointer sequence increments
+  and previous manifest keys become legacy. Dry-run verified: 7 instances.
+- Upgrade drill actually run on local node: `scripts/upgrade-drill.sh`,
+  DRILL PASS (docs/UPGRADE-DRILL.md with real output).
+- Architecture gap audit: docs/GAPS.md (22 ranked gaps; top: no client
+  talks to Freenet contracts yet, delegate ungated, seed catalogue not
+  seeded, state-cap overflow wipe) + docs/OPERATOR.md plain-English manual.
+- Tests: 65 Rust + UI suite green.

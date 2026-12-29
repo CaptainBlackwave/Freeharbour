@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Freeharbour live publish: run a Freenet network node on this box, publish
-# all five contracts + the UI web container, and verify readback.
+# all contracts (incl. social + pointer) + the UI web container, and verify readback.
 #
 # This is an OPERATOR script for Christian's SSD boxes. It publishes to the
 # LIVE Freenet network. It is never run by CI and was not run from the
@@ -67,15 +67,16 @@ command -v python3 >/dev/null || die "python3 is required"
   "no identity at $FREEHARBOUR_HOME/identity.json — run: cargo build --release -p freeharbour-cli && ./target/release/freeharbour init --name <you> && ./target/release/freeharbour push examples/tiny-model --slug tiny-model"
 
 # ------------------------------------------------------------------ build
-if [ "$SKIP_BUILD" -eq 0 ] && [ "$DRY_RUN" -eq 0 ]; then
+if [ "$SKIP_BUILD" -eq 0 ]; then
   command -v cargo >/dev/null || die "cargo not found (install Rust, or use --skip-build with prebuilt WASM)"
-  log "building contracts (wasm32-unknown-unknown, --features contract)"
-  for pkg in profile repo registry chunk curator; do
+  log "building contracts (wasm32-unknown-unknown, --features contract) + CLI"
+  for pkg in profile repo registry chunk curator social pointer; do
     cargo build --release --target wasm32-unknown-unknown --features contract \
       -p "freeharbour-contract-$pkg"
   done
+  cargo build --release -p freeharbour-cli
 fi
-for pkg in profile repo registry chunk curator; do
+for pkg in profile repo registry chunk curator social pointer; do
   wasm="target/wasm32-unknown-unknown/release/freeharbour_contract_${pkg}.wasm"
   [ -f "$wasm" ] || die "missing $wasm — build first (drop --skip-build)"
 done
@@ -86,8 +87,8 @@ done
 # profile/curator need signed states the CLI cannot mint yet, and empty
 # state validates as uninitialized in every contract.
 log "generating contract params/states in $OUT"
-FREEHARBOUR_HOME="$FREEHARBOUR_HOME" OUT="$OUT" ROOT="$ROOT" python3 - <<'PY'
-import hashlib, json, os, re, sys
+FREEHARBOUR_HOME="$FREEHARBOUR_HOME" OUT="$OUT" ROOT="$ROOT" FH_CLI="$ROOT/target/release/freeharbour" python3 - <<'PY'
+import hashlib, json, os, re, subprocess, sys
 from pathlib import Path
 
 home, out, root = Path(os.environ["FREEHARBOUR_HOME"]), Path(os.environ["OUT"]), Path(os.environ["ROOT"])
@@ -122,18 +123,35 @@ def add(name, pkg, params, state):
     rows.append((name, f"target/wasm32-unknown-unknown/release/freeharbour_contract_{pkg}.wasm",
                  str(pfile), str(sfile)))
 
-add("profile", "profile", {"owner_id": owner_id, "public_key": public_key}, None)
-add("curator", "curator", {"curator_id": owner_id, "public_key": public_key}, None)
+def cli_json(*argv):
+    cli = os.environ.get("FH_CLI", "")
+    if cli and Path(cli).exists():
+        env = dict(os.environ, FREEHARBOUR_HOME=str(home))
+        out = subprocess.run([cli, *argv], capture_output=True, text=True, env=env)
+        if out.returncode == 0 and out.stdout.strip():
+            return json.loads(out.stdout)
+        print(f"[publish-live] WARNING: CLI {' '.join(argv)} failed: {out.stderr.strip()}", file=sys.stderr)
+    return None
+
+profile_state = cli_json("sign-profile")
+curator_state = cli_json("sign-curator")
+add("profile", "profile", {"owner_id": owner_id, "public_key": public_key}, profile_state)
+add("curator", "curator", {"curator_id": owner_id, "public_key": public_key}, curator_state)
 
 if valid:
     for repo_id, listing in valid.items():
         slug = listing["slug"]
+        branches = {}
+        bp = cli_json("sign-branch", "--repo", repo_id, "--rev", listing["latest_rev"],
+                      "--counter", str(listing.get("updated_unix", 1)))
+        if bp: branches["main"] = bp
         add(f"repo-{slug}", "repo",
             {"repo_id": repo_id, "owner_id": listing["owner_id"],
              "public_key": listing["public_key"]},
             {"repo_id": repo_id,
              "versions": {listing["latest_rev"]: listing["manifest"]},
-             "branches": {}, "tombstones": []})
+             "branches": branches, "tombstones": []})
+        add(f"social-{slug}", "social", {"repo_id": repo_id}, None)
 else:
     print("[publish-live] WARNING: no publishable listings in local registry; "
           "publishing an uninitialized repo instance for slug 'tiny-model'. "
@@ -173,6 +191,44 @@ while IFS=$'\t' read -r name wasm params state; do
   printf '%s\t%s\n' "$name" "$key" >> "$OUT/contract-ids.tsv"
   log "  $name -> $key"
 done < "$PLAN"
+
+
+# ------------------------------------------------------------- pointer
+# Stable signpost: pointer params are just the owner key, its code never
+# changes, so its address never changes. Record points at current
+# registry/curator/social addresses; previous manifest keys become legacy.
+if [ -x "$ROOT/target/release/freeharbour" ]; then
+  FREEHARBOUR_HOME="$FREEHARBOUR_HOME" "$ROOT/target/release/freeharbour" pointer params \
+    --out "$OUT/params/pointer.json"
+  seq_file="$OUT/pointer-sequence"
+  seq=$(( $(cat "$seq_file" 2>/dev/null || echo 0) + 1 )); echo "$seq" > "$seq_file"
+  shard_args=(); curator_key=""; social_key=""; legacy_args=()
+  while IFS=$'\t' read -r name key; do
+    case "$name" in
+      registry-shard-*) shard_args+=(--shard "${name#registry-shard-}=$key") ;;
+      curator) curator_key="$key" ;;
+      social-*) [ -z "$social_key" ] && social_key="$key" ;;
+    esac
+  done < "$OUT/contract-ids.tsv"
+  if [ -f "$MANIFEST" ]; then
+    while read -r old; do [ -n "$old" ] && legacy_args+=(--legacy "$old"); done < <(
+      python3 -c "import json,sys; print('\n'.join(json.load(open(sys.argv[1])).get('contracts',{}).values()))" "$MANIFEST" 2>/dev/null || true)
+  fi
+  FREEHARBOUR_HOME="$FREEHARBOUR_HOME" "$ROOT/target/release/freeharbour" pointer sign \
+    --sequence "$seq" --version "0.3.0" "${shard_args[@]}" \
+    --curator "$curator_key" ${social_key:+--social "$social_key"} \
+    "${legacy_args[@]}" --note "publish-live $(date -u +%FT%TZ)" \
+    --out "$OUT/states/pointer.json"
+  printf 'pointer\ttarget/wasm32-unknown-unknown/release/freeharbour_contract_pointer.wasm\t%s\t%s\n' \
+    "$OUT/params/pointer.json" "$OUT/states/pointer.json" >> "$PLAN"
+  if command -v "$FDEV_BIN" >/dev/null; then
+    pkey="$("$FDEV_BIN" get-contract-id --code target/wasm32-unknown-unknown/release/freeharbour_contract_pointer.wasm --parameters "$OUT/params/pointer.json" | tr -d '[:space:]')"
+  else pkey="(fdev not installed)"; fi
+  printf 'pointer\t%s\n' "$pkey" >> "$OUT/contract-ids.tsv"
+  log "  pointer -> $pkey (sequence $seq; stable signpost, record this address)"
+else
+  log "WARNING: CLI binary missing; pointer not in plan (build without --skip-build)"
+fi
 
 if [ "$DRY_RUN" -eq 1 ]; then
   log "dry-run: plan in $PLAN, ids in $OUT/contract-ids.tsv — nothing published, no node started"

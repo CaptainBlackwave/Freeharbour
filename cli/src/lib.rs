@@ -1005,6 +1005,127 @@ fn cmd_torrent(args: &[String]) -> Res<()> {
     Ok(())
 }
 
+
+// ------------------------------------------------- signed state minting
+// Secret key never leaves this process; outputs are signed JSON states
+// for publish-live.sh / fdev. Used for profile, curator, branch, pointer.
+
+fn write_out(args: &[String], json: &str) -> Res<()> {
+    let mut i = 0;
+    while i < args.len() {
+        if args[i] == "--out" {
+            let p = args.get(i + 1).ok_or("--out needs a value")?;
+            fs::write(p, json).map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        i += 1;
+    }
+    println!("{json}");
+    Ok(())
+}
+fn opt(args: &[String], flag: &str) -> Option<String> {
+    args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+fn opts(args: &[String], flag: &str) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == flag).map(|w| w[1].clone()).collect()
+}
+
+fn cmd_sign_profile(args: &[String]) -> Res<()> {
+    let id = load_identity()?;
+    let mut p = freeharbour_common::ProfileState {
+        owner_id: id.owner_id.clone(),
+        public_key: id.public_key.clone(),
+        display_name: opt(args, "--name").or_else(display_name).unwrap_or_default(),
+        bio: opt(args, "--bio").unwrap_or_default(),
+        version: opt(args, "--version").and_then(|v| v.parse().ok()).unwrap_or(1),
+        tombstone: false,
+        signature: String::new(),
+    };
+    p.signature = id.sign(&p.unsigned_bytes());
+    write_out(args, &serde_json::to_string(&p).unwrap())
+}
+
+fn cmd_sign_curator(args: &[String]) -> Res<()> {
+    let id = load_identity()?;
+    let mut state = freeharbour_common::CuratorState {
+        curator_id: id.owner_id.clone(),
+        public_key: id.public_key.clone(),
+        verdicts: Default::default(),
+    };
+    if let (Some(repo), Some(action)) = (opt(args, "--repo"), opt(args, "--action")) {
+        let v = freeharbour_contract_curator::sign_verdict(
+            &id, &repo, &action, &opt(args, "--reason").unwrap_or_default(), now());
+        state.verdicts.insert(repo, v);
+    }
+    write_out(args, &serde_json::to_string(&state).unwrap())
+}
+
+fn cmd_sign_branch(args: &[String]) -> Res<()> {
+    let id = load_identity()?;
+    let repo = opt(args, "--repo").ok_or("sign-branch needs --repo")?;
+    let rev = opt(args, "--rev").ok_or("sign-branch needs --rev")?;
+    let branch = opt(args, "--branch").unwrap_or_else(|| "main".into());
+    let counter: u64 = opt(args, "--counter").and_then(|v| v.parse().ok()).unwrap_or_else(now);
+    let p = freeharbour_contract_repo::sign_branch_pointer(&id, &repo, &branch, &rev, counter);
+    write_out(args, &serde_json::to_string(&p).unwrap())
+}
+
+/// freeharbour pointer sign --sequence N --version V --shard 5=KEY ...
+///   [--curator KEY] [--social KEY] [--ui KEY] [--legacy KEY]... [--note T] [--out f]
+/// freeharbour pointer params [--out f]
+/// freeharbour pointer show <state.json>
+fn cmd_pointer(args: &[String]) -> Res<()> {
+    use freeharbour_contract_pointer::{sign_pointer, PointerParams, PointerUpdate};
+    let sub = args.first().map(|s| s.as_str()).unwrap_or("");
+    let rest = &args[1.min(args.len())..];
+    match sub {
+        "params" => {
+            let id = load_identity()?;
+            write_out(rest, &String::from_utf8(PointerParams::from_identity(&id).to_bytes()).unwrap())
+        }
+        "sign" => {
+            let id = load_identity()?;
+            let mut shards = std::collections::BTreeMap::new();
+            for kv in opts(rest, "--shard") {
+                let (k, v) = kv.split_once('=').ok_or("--shard needs N=KEY")?;
+                shards.insert(k.to_string(), v.to_string());
+            }
+            let state = sign_pointer(&id, PointerUpdate {
+                sequence: opt(rest, "--sequence").and_then(|v| v.parse().ok()).unwrap_or(1),
+                version: opt(rest, "--version").unwrap_or_else(|| "0.3.0".into()),
+                registry_shards: shards,
+                curator_address: opt(rest, "--curator").unwrap_or_default(),
+                social_address: opt(rest, "--social"),
+                ui_address: opt(rest, "--ui").unwrap_or_default(),
+                legacy_addresses: opts(rest, "--legacy"),
+                note: opt(rest, "--note").unwrap_or_default(),
+            });
+            write_out(rest, &String::from_utf8(freeharbour_contract_pointer::encode_state(&state)).unwrap())
+        }
+        "show" => {
+            let path = rest.first().ok_or("pointer show needs a state file")?;
+            let raw = fs::read(path).map_err(|e| e.to_string())?;
+            let state = freeharbour_contract_pointer::parse_state(&raw)
+                .ok_or("invalid pointer state")?;
+            match &state.record {
+                Some(r) => {
+                    println!("sequence: {}", r.sequence);
+                    println!("version: {}", r.version);
+                    for (s, k) in &r.registry_shards { println!("registry shard {s}: {k}"); }
+                    println!("curator: {}", r.curator_address);
+                    if let Some(s) = &r.social_address { println!("social: {s}"); }
+                    println!("ui: {}", r.ui_address);
+                    println!("note: {}", r.note);
+                }
+                None => println!("uninitialized pointer"),
+            }
+            for a in state.legacy_addresses() { println!("legacy: {a}"); }
+            Ok(())
+        }
+        _ => Err("usage: freeharbour pointer sign|params|show ...".into()),
+    }
+}
+
 // ---------------------------------------------------------------- dispatch
 
 const USAGE: &str = "\
@@ -1024,6 +1145,8 @@ USAGE:
   freeharbour seed <file|dir>          seed via iroh-blobs, prints ticket
   freeharbour fetch <ticket> [--out p] fetch+verify by iroh/TCP ticket
   freeharbour torrent <file|dir> [--out x.torrent]  magnet + .torrent export
+  freeharbour pointer sign|params|show  signed pointer state (upgrade signpost)
+  freeharbour sign-profile|sign-curator|sign-branch  mint signed states
 
 State: $FREEHARBOUR_HOME or ~/.freeharbour/ (identity.json, registry.json, blobs/)
 push reads README.md YAML frontmatter (licence/pipeline_tag/tags) as defaults;
@@ -1049,6 +1172,10 @@ pub fn run(args: &[String]) -> i32 {
         "seed" => cmd_seed(rest),
         "fetch" => cmd_fetch(rest),
         "torrent" => cmd_torrent(rest),
+        "pointer" => cmd_pointer(rest),
+        "sign-profile" => cmd_sign_profile(rest),
+        "sign-curator" => cmd_sign_curator(rest),
+        "sign-branch" => cmd_sign_branch(rest),
         "help" | "--help" | "-h" => { println!("{USAGE}"); return 0; }
         other => {
             eprintln!("unknown command {other:?}\n\n{USAGE}");
