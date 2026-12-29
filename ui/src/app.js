@@ -271,16 +271,8 @@ function renderDetail(repoId) {
     ['Message', m.message],
   ].filter(([, v]) => v).map(([k, v]) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`).join('');
 
-  const verdict = state.verdicts.get(l.repo_id) ?? curatorVerdict(l, []);
-  const verdictBanner = verdict.action ? `<div class="banner" role="status"><strong>${
-    verdict.action === 'hide' ? 'Hidden by a curator you follow'
-    : verdict.action === 'flag' ? 'Flagged by a curator you follow'
-    : 'Endorsed by a curator you follow'}.</strong> ${
-    verdict.reasons.map((r) => `${escapeHtml(r.curator)}: ${escapeHtml(r.action)}${r.reason ? ` — ${escapeHtml(r.reason)}` : ''}`).join(' · ')
-    } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
-    ${verdictBanner}
     <div class="detail-head">
       <span class="kind">${KIND_ICON[l.kind] ?? ''}${escapeHtml(l.kind)}</span>
       <h1>${escapeHtml(l.slug)}</h1>
@@ -421,7 +413,6 @@ function renderPublish() {
     } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
-    ${verdictBanner}
     <div class="detail-head"><h1>Publish to Freeharbour</h1>
       <p class="muted">Compose a listing draft. In-browser signing/publishing is not wired yet:
       the delegate can sign (origin-allowlisted, with your confirmation in the node), but building
@@ -515,7 +506,6 @@ function renderSpaceDemo() {
     } Hiding is a view, not a deletion: the listing still exists on the network.</div>` : '';
   view.innerHTML = `
     <a class="back" href="#/">← All listings</a>
-    ${verdictBanner}
     <div class="detail-head"><span class="kind">${KIND_ICON.space}space · template</span>
       <h1>${escapeHtml(SPACE_TEMPLATE.name)}</h1>
       <p class="muted">${escapeHtml(SPACE_TEMPLATE.note)}</p></div>
