@@ -333,7 +333,17 @@ while IFS=$'\t' read -r name wasm params state; do
   publish_args=(-p "$WS_API_PORT" publish --code "$wasm" --parameters "$params"
                 --subscribe contract)
   [ -s "$state" ] && publish_args+=(--state "$state")
-  "$FDEV_BIN" "${publish_args[@]}" 2>&1 | tee "$OUT/readback/${name}.publish.log"
+  # fdev quirk: first publish of a contract can fail with "Unexpected
+  # contract response: update notification" even though it landed; the
+  # retry then succeeds and readback below is the real verification.
+  if ! "$FDEV_BIN" "${publish_args[@]}" 2>&1 | tee "$OUT/readback/${name}.publish.log"; then
+    if grep -q 'update notification' "$OUT/readback/${name}.publish.log"; then
+      log "fdev update-notification quirk on $name; retrying once"
+      "$FDEV_BIN" "${publish_args[@]}" 2>&1 | tee -a "$OUT/readback/${name}.publish.log"
+    else
+      die "publish failed for $name — see $OUT/readback/${name}.publish.log"
+    fi
+  fi
 
   readback="$OUT/readback/${name}.state"
   if "$FDEV_BIN" -p "$WS_API_PORT" execute get "$key" -o "$readback" \
