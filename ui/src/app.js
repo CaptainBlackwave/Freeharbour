@@ -29,9 +29,14 @@ let config = {};
 
 // Discussions/likes: localStorage first (works offline/on seed data), merged
 // with the registry proxy (/api/social/<repo_id>) whenever it answers.
-let social = deserializeSocial(localStorage.getItem(SOCIAL_STORAGE_KEY) ?? '');
+// Freenet web containers run sandboxed without allow-same-origin:
+// touching localStorage throws. Route all access through these.
+function storageGet(key) { try { return localStorage.getItem(key) ?? ''; } catch { return ''; } }
+function storageSet(key, value) { try { localStorage.setItem(key, value); } catch { /* sandboxed */ } }
+
+let social = deserializeSocial(storageGet(SOCIAL_STORAGE_KEY));
 function saveSocial() {
-  try { localStorage.setItem(SOCIAL_STORAGE_KEY, serializeSocial(social)); } catch { /* private mode */ }
+  storageSet(SOCIAL_STORAGE_KEY, serializeSocial(social));
 }
 async function syncSocial(repoId) {
   for (const base of ['', 'http://127.0.0.1:8787']) {
@@ -130,7 +135,7 @@ async function loadCuratorsHttp() {
 
 /** Recompute visible listings + verdicts from followed curators. */
 function applyCuratorSelection() {
-  const stored = parseStoredSelection(localStorage.getItem(CURATOR_STORAGE_KEY) ?? '');
+  const stored = parseStoredSelection(storageGet(CURATOR_STORAGE_KEY));
   const followed = selectedCurators(state.curators, stored);
   const { visible, hidden, verdicts } = applyCurators(state.allListings, followed);
   state.listings = visible;
@@ -158,7 +163,7 @@ function renderCuratorBar(followed) {
   for (const box of bar.querySelectorAll('[data-curator]')) {
     box.addEventListener('change', () => {
       const ids = [...bar.querySelectorAll('[data-curator]:checked')].map((b) => b.dataset.curator);
-      try { localStorage.setItem(CURATOR_STORAGE_KEY, JSON.stringify(ids)); } catch { /* ignore */ }
+      storageSet(CURATOR_STORAGE_KEY, JSON.stringify(ids));
       applyCuratorSelection(); fillFacets(); renderBrowse();
     });
   }
@@ -406,7 +411,7 @@ function renderDetail(repoId) {
 function renderPublish() {
   $('browse-view').hidden = true; $('detail-view').hidden = true;
   const view = $('page-view'); view.hidden = false;
-  const saved = (() => { try { return JSON.parse(localStorage.getItem('freeharbour:draft') ?? 'null'); } catch { return null; } })();
+  const saved = (() => { try { return JSON.parse(storageGet('freeharbour:draft') || 'null'); } catch { return null; } })();
   const verdict = state.verdicts.get(l.repo_id) ?? curatorVerdict(l, []);
   const verdictBanner = verdict.action ? `<div class="banner" role="status"><strong>${
     verdict.action === 'hide' ? 'Hidden by a curator you follow'
@@ -451,7 +456,7 @@ function renderPublish() {
     const fd = new FormData(form);
     const input = Object.fromEntries(['kind', 'slug', 'licence', 'pipeline_tag', 'base_model',
       'tags', 'language', 'message', 'card_markdown', 'files'].map((k) => [k, fd.get(k) ?? '']));
-    try { localStorage.setItem('freeharbour:draft', JSON.stringify(input)); } catch { /* ignore */ }
+    storageSet('freeharbour:draft', JSON.stringify(input));
     return validatePublishDraft(input);
   };
   const showErrors = (errors) => {
