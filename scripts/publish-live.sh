@@ -299,7 +299,7 @@ node_up() { curl -fsS -m 3 "http://127.0.0.1:${WS_API_PORT}/" >/dev/null 2>&1; }
 if node_up; then
   log "node already answering on 127.0.0.1:${WS_API_PORT}; reusing it"
   if command -v ss >/dev/null; then
-    if ss -ltn "sport = :${WS_API_PORT}" | grep -Eq '0\.0\.0\.0|\[::\]:|\*:'; then
+    if ss -ltn "sport = :${WS_API_PORT}" | awk 'NR>1 {print $4}' | grep -Eq '^(0\.0\.0\.0|\[::\]|\*):'; then
       die "port ${WS_API_PORT} is bound to a NON-loopback address. That exposes full node control (state + keys) to the network. Fix the bind to 127.0.0.1 and re-run."
     fi
   fi
